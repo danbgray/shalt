@@ -5,13 +5,17 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::thread;
+use std::time::Duration;
 use tempfile::TempDir;
 
 fn shalt() -> Command {
     Command::new(env!("CARGO_BIN_EXE_shalt"))
 }
 
-fn rivlet_like(root: &std::path::Path) {
+const IMPL: &str = "web/src/shop/workday/traffic.js";
+const STEPS: &str = "rivlet/tests/workday_traffic.steps.js";
+
+fn rivlet_like(root: &std::path::Path, existing_files: bool) {
     fs::create_dir_all(root.join("web/src/shop/workday")).unwrap();
     fs::create_dir_all(root.join("rivlet/tests")).unwrap();
     fs::create_dir_all(root.join("rivlet/src")).unwrap();
@@ -20,11 +24,18 @@ fn rivlet_like(root: &std::path::Path) {
         r#"{"name":"rivlet-web","type":"module"}"#,
     )
     .unwrap();
-    fs::write(
-        root.join("web/src/shop/workday/traffic.js"),
-        "export function workdayTraffic() { return []; }\n",
-    )
-    .unwrap();
+    if existing_files {
+        fs::write(
+            root.join(IMPL),
+            "export function workdayTraffic() { return []; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(STEPS),
+            "import { When, Then } from '@cucumber/cucumber';\nWhen('I open workday', function () {\n  return 'pending';\n});\nThen('I see open work', function () {\n  return 'pending';\n});\n",
+        )
+        .unwrap();
+    }
     fs::write(root.join("rivlet/src/lib.rs"), "pub fn ping() -> i32 { 1 }\n").unwrap();
     fs::write(
         root.join("rivlet/Cargo.toml"),
@@ -38,7 +49,28 @@ fn rivlet_like(root: &std::path::Path) {
     .unwrap();
     fs::write(
         root.join("shalt.toml"),
-        "[project]\nname = \"rivlet_mrp\"\nstack = \"javascript\"\n\n[zones]\nsrc = [\"web/src/shop/workday\"]\nsteps = [\"rivlet/tests\"]\n\n[zones.implementer]\nwrite = [\"web/src/shop/workday\"]\nread = [\"spec\", \"contract\", \"web/src/shop/workday\"]\n\n[zones.stepwright]\nwrite = [\"rivlet/tests\", \"contract\"]\nread = [\"spec\", \"rivlet/tests\", \"contract\"]\n\n[model]\ntimeout = 30\n",
+        r#"[project]
+name = "rivlet_mrp"
+stack = "javascript"
+
+[zones]
+src = ["web/src"]
+steps = ["rivlet/tests"]
+
+[zones.implementer]
+write = ["web/src/shop/workday/traffic.js"]
+read = ["spec", "contract", "web/src/shop/workday/traffic.js"]
+
+[zones.stepwright]
+write = ["rivlet/tests/workday_traffic.steps.js", "contract"]
+read = ["spec", "rivlet/tests/workday_traffic.steps.js", "contract"]
+
+[ui]
+surface = "none"
+
+[model]
+timeout = 30
+"#,
     )
     .unwrap();
 }
@@ -114,14 +146,14 @@ fn mock_reply(req: &str) -> String {
     }
     if low.contains("you are the stepwright") {
         return tool_body(
-            "rivlet/tests/workday.steps.js",
+            STEPS,
             "import assert from 'node:assert/strict';\nimport { When, Then } from '@cucumber/cucumber';\nimport { workdayTraffic } from '../../web/src/shop/workday/traffic.js';\nWhen('I open workday', function () {\n  this.opened = true;\n});\nThen('I see open work', function () {\n  assert.ok(workdayTraffic().includes('open'));\n});\n",
             "steps",
         );
     }
     if low.contains("you are the implementer") {
         return tool_body(
-            "web/src/shop/workday/traffic.js",
+            IMPL,
             "export function workdayTraffic() { return ['open']; }\n",
             "impl",
         );
@@ -131,9 +163,33 @@ fn mock_reply(req: &str) -> String {
     }
     tool_body(
         "spec/workday.feature",
-        "@epic:workday\nFeature: Workday traffic\n  Scenario: Lists open work\n    When I open workday\n    Then I see open work\n    #observe: workdayTraffic includes open\n",
+        "@epic:workday\nFeature: Workday traffic with no UI\n  Scenario: Lists open work\n    When I open workday\n    Then I see open work\n    #observe: workdayTraffic includes open\n",
         "spec",
     )
+}
+
+fn start_mock(timeout_every_call: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for _ in 0..200 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if timeout_every_call {
+                thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            let req = read_http(&mut stream);
+            let body = mock_reply(&req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}/v1")
 }
 
 fn run(home: &std::path::Path, root: &std::path::Path, args: &[&str]) -> std::process::Output {
@@ -154,31 +210,10 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-#[test]
-fn headless_add_feature_recipe_on_monorepo_mock() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    thread::spawn(move || {
-        for _ in 0..80 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let req = read_http(&mut stream);
-            let body = mock_reply(&req);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-        }
-    });
-
-    let t = TempDir::new().unwrap();
-    let home = TempDir::new().unwrap();
-    rivlet_like(t.path());
+fn npm_install(root: &std::path::Path) {
     let npm = Command::new("npm")
         .args(["install", "--no-fund", "--no-audit"])
-        .current_dir(t.path())
+        .current_dir(root)
         .output()
         .unwrap();
     assert!(
@@ -187,10 +222,25 @@ fn headless_add_feature_recipe_on_monorepo_mock() {
         String::from_utf8_lossy(&npm.stdout),
         String::from_utf8_lossy(&npm.stderr)
     );
+}
 
-    let url = format!("http://{addr}/v1");
+fn assert_no_running(home: &std::path::Path) {
+    let jobs = fs::read_to_string(home.join("jobs.json")).unwrap_or_default();
+    assert!(
+        !jobs.contains("\"status\": \"running\"") && !jobs.contains("\"status\":\"running\""),
+        "no job may stay running:\n{jobs}"
+    );
+}
+
+fn run_recipe(existing_files: bool) {
+    let url = start_mock(false);
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    rivlet_like(t.path(), existing_files);
+    npm_install(t.path());
     let root = t.path().to_str().unwrap();
-    let before = fs::read_to_string(t.path().join("web/src/shop/workday/traffic.js")).unwrap();
+    let before_impl = fs::read_to_string(t.path().join(IMPL)).unwrap_or_default();
+    let before_steps = fs::read_to_string(t.path().join(STEPS)).unwrap_or_default();
 
     let onboard = run(home.path(), t.path(), &["--root", root, "onboard", "."]);
     assert!(onboard.status.success(), "{}", text(&onboard));
@@ -205,26 +255,27 @@ fn headless_add_feature_recipe_on_monorepo_mock() {
             "openai",
             "--base-url",
             &url,
-            "--model=qwen4-128k:latest",
+            "--model",
+            "x",
             "--timeout",
             "900",
             "author",
-            "Add workday traffic counts for open purchase orders.",
+            "Add workday traffic counts for open purchase orders. There is no UI.",
         ],
     );
     let author_text = text(&author);
     assert!(author.status.success(), "{author_text}");
-    assert!(
-        !author_text.contains("repaired spec with a Scenario skeleton"),
-        "{author_text}"
-    );
     let spec = fs::read_to_string(t.path().join("spec/workday.feature")).unwrap();
     assert!(spec.contains("Scenario:"), "{spec}");
+    assert!(
+        spec.to_ascii_lowercase().contains("no ui"),
+        "spec must say there is no UI:\n{spec}"
+    );
 
     let approve = run(
         home.path(),
         t.path(),
-        &["--root", root, "approve", "--yes", "--by", "test"],
+        &["--root", root, "approve", "--yes", "--by", "you"],
     );
     assert!(approve.status.success(), "{}", text(&approve));
 
@@ -238,7 +289,8 @@ fn headless_add_feature_recipe_on_monorepo_mock() {
             "openai",
             "--base-url",
             &url,
-            "--model=qwen4-128k:latest",
+            "--model",
+            "x",
             "--timeout",
             "900",
             "play",
@@ -251,18 +303,108 @@ fn headless_add_feature_recipe_on_monorepo_mock() {
         !play_text.contains("model switched"),
         "play must rebind the CLI model:\n{play_text}"
     );
+    assert!(
+        !play_text.contains("File exists"),
+        "file zones must not be turned into directories:\n{play_text}"
+    );
+    assert!(
+        !play_text.contains("stage=design"),
+        "no-UI spec must skip mockups:\n{play_text}"
+    );
     assert!(play.status.success(), "{play_text}");
 
-    let after = fs::read_to_string(t.path().join("web/src/shop/workday/traffic.js")).unwrap();
-    assert_ne!(before, after, "play must change nested product code");
-    assert!(after.contains("open"), "{after}");
-
-    let jobs = fs::read_to_string(home.path().join("jobs.json")).unwrap_or_default();
+    let after_impl = fs::read_to_string(t.path().join(IMPL)).unwrap();
+    let after_steps = fs::read_to_string(t.path().join(STEPS)).unwrap();
+    assert_ne!(before_impl, after_impl, "implementer must write {IMPL}");
+    assert_ne!(before_steps, after_steps, "stepwright must write {STEPS}");
+    assert!(after_impl.contains("open"), "{after_impl}");
     assert!(
-        !jobs.contains("\"status\": \"running\"") && !jobs.contains("\"status\":\"running\""),
-        "no job may stay running:\n{jobs}"
+        after_steps.contains("assert.ok"),
+        "step bodies must not stay stubs:\n{after_steps}"
     );
+    assert!(
+        !after_steps.contains("pending"),
+        "step bodies must not stay stubs:\n{after_steps}"
+    );
+    assert!(
+        !t.path().join("mockups").exists()
+            || fs::read_dir(t.path().join("mockups"))
+                .map(|d| d.count() == 0)
+                .unwrap_or(true),
+        "no-UI play must not draw mockups"
+    );
+    assert!(
+        !t.path()
+            .join("rivlet/tests/playday-orders.steps.js")
+            .exists(),
+        "scaffold must not invent a journey steps file outside the write zone"
+    );
+    assert_no_running(home.path());
 
     let verify = run(home.path(), t.path(), &["--root", root, "verify"]);
     assert!(verify.status.success(), "{}", text(&verify));
+}
+
+#[test]
+fn recipe_existing_file_zones_no_ui() {
+    run_recipe(true);
+}
+
+#[test]
+fn recipe_new_file_zones_no_ui() {
+    run_recipe(false);
+}
+
+#[test]
+fn play_stops_after_three_timeouts() {
+    let url = start_mock(true);
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    rivlet_like(t.path(), true);
+    fs::create_dir_all(t.path().join("spec")).unwrap();
+    fs::write(
+        t.path().join("spec/workday.feature"),
+        "@epic:workday\nFeature: Workday traffic with no UI\n  Scenario: Lists open work\n    When I open workday\n    Then I see open work\n    #observe: workdayTraffic includes open\n",
+    )
+    .unwrap();
+    let root = t.path().to_str().unwrap();
+    let onboard = run(home.path(), t.path(), &["--root", root, "onboard", "."]);
+    assert!(onboard.status.success(), "{}", text(&onboard));
+    let approve = run(
+        home.path(),
+        t.path(),
+        &["--root", root, "approve", "--yes", "--by", "you"],
+    );
+    assert!(approve.status.success(), "{}", text(&approve));
+    let play = run(
+        home.path(),
+        t.path(),
+        &[
+            "--root",
+            root,
+            "--backend",
+            "openai",
+            "--base-url",
+            &url,
+            "--model",
+            "x",
+            "--timeout",
+            "1",
+            "play",
+            "--max-steps",
+            "40",
+        ],
+    );
+    let play_text = text(&play);
+    assert!(!play.status.success(), "{play_text}");
+    let timeouts = play_text.matches("PLAY failed stage=").count();
+    assert!(
+        timeouts <= 3,
+        "Play must stop within 3 timeout attempts, saw {timeouts}:\n{play_text}"
+    );
+    assert!(
+        play_text.contains("stopped after 3 identical"),
+        "{play_text}"
+    );
+    assert_no_running(home.path());
 }

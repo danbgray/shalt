@@ -159,6 +159,8 @@ pub struct Config {
     pub guess_tries: u32,
     /// HTTP timeout for model calls. 0 means pick from the backend URL.
     pub model_timeout: u64,
+    /// When false, Play skips mockups and UX. Default true.
+    pub ui: bool,
 }
 
 impl Default for Config {
@@ -180,6 +182,7 @@ impl Default for Config {
             env: HashMap::new(),
             guess_tries: 5,
             model_timeout: 0,
+            ui: true,
         }
     }
 }
@@ -196,6 +199,14 @@ struct Raw {
     ask: AskRaw,
     #[serde(default)]
     model: ModelRaw,
+    #[serde(default)]
+    ui: UiRaw,
+}
+
+#[derive(Deserialize, Default)]
+struct UiRaw {
+    surface: Option<String>,
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -235,7 +246,7 @@ fn normalize_zone(s: &str) -> String {
     s.trim().trim_start_matches("./").trim_end_matches('/').replace('\\', "/")
 }
 
-fn zone_names_file(root: &Path, zone: &str) -> bool {
+pub fn zone_names_file(root: &Path, zone: &str) -> bool {
     let p = root.join(zone);
     if p.is_file() {
         return true;
@@ -243,6 +254,82 @@ fn zone_names_file(root: &Path, zone: &str) -> bool {
     if p.is_dir() {
         return false;
     }
+    Path::new(zone)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| !ext.is_empty())
+        .unwrap_or(false)
+}
+
+/// True when config or the spec says this slice has no UI surface.
+pub fn ui_disabled(root: &Path) -> bool {
+    if let Ok(cfg) = Config::load(root) {
+        if !cfg.ui {
+            return true;
+        }
+    }
+    spec_says_no_ui(root)
+}
+
+pub fn spec_says_no_ui(root: &Path) -> bool {
+    let spec = root.join("spec");
+    let Ok(rd) = std::fs::read_dir(&spec) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("feature") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let low = text.to_ascii_lowercase();
+        if low.contains("@no-ui")
+            || low.contains("no ui")
+            || low.contains("there is no user interface")
+            || low.contains("kind: none")
+            || low.contains("kind=none")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Step file the stepwright must fill. A configured write-zone file wins.
+pub fn step_fill_rel(cfg: &Config, journey: &str) -> String {
+    if let Some(zones) = cfg.role_write.get("stepwright") {
+        if let Some(file) = zones.iter().find(|z| {
+            z.ends_with(".steps.js") || z.ends_with("shalt.rs") || (z.ends_with(".js") && !z.ends_with("world.js"))
+        }) {
+            return file.clone();
+        }
+        if let Some(dir) = zones
+            .iter()
+            .find(|z| *z != "contract" && !z.contains('*') && !z.ends_with(".md"))
+        {
+            if cfg.stack == "javascript" {
+                return format!("{}/{journey}.steps.js", dir.trim_end_matches('/'));
+            }
+            return format!("{}/shalt.rs", dir.trim_end_matches('/'));
+        }
+    }
+    if cfg.stack == "javascript" {
+        if zone_names_file_guess(&cfg.steps) {
+            return cfg.steps.clone();
+        }
+        format!("{}/{journey}.steps.js", cfg.steps.trim_end_matches('/'))
+    } else {
+        format!("{}/shalt.rs", cfg.steps.trim_end_matches('/'))
+    }
+}
+
+pub fn zone_names_file_guess_pub(zone: &str) -> bool {
+    zone_names_file_guess(zone)
+}
+
+fn zone_names_file_guess(zone: &str) -> bool {
     Path::new(zone)
         .extension()
         .and_then(|s| s.to_str())
@@ -396,6 +483,25 @@ impl Config {
                 cfg.model_timeout = t;
             }
         }
+        if raw.ui.enabled == Some(false)
+            || raw
+                .ui
+                .surface
+                .as_deref()
+                .map(|s| {
+                    let s = s.trim().to_ascii_lowercase();
+                    s == "none" || s == "no" || s == "false"
+                })
+                .unwrap_or(false)
+        {
+            cfg.ui = false;
+        }
+        if let Some(s) = raw.project.get("ui") {
+            let s = s.trim().to_ascii_lowercase();
+            if s == "none" || s == "false" || s == "no" {
+                cfg.ui = false;
+            }
+        }
         cfg.env = raw.runner.env;
         if !FORMATS.contains(&cfg.format.as_str()) {
             return Err(format!(
@@ -468,6 +574,11 @@ impl Config {
         let mut out = s.to_string();
         for (k, v) in ph {
             out = out.replace(&format!("{{{k}}}"), &v);
+        }
+        if zone_names_file(root, &self.steps) {
+            let glob = format!("{}/**/*.js", root.join(&self.steps).display());
+            let file = root.join(&self.steps).display().to_string();
+            out = out.replace(&glob, &file);
         }
         out
     }

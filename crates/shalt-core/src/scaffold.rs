@@ -375,7 +375,15 @@ pub fn write_js_world_if_missing(root: &Path) -> Result<Option<PathBuf>, String>
     if cfg.stack != "javascript" {
         return Ok(None);
     }
-    let path = root.join(&cfg.steps).join("world.js");
+    let steps_dir = if crate::config::zone_names_file(root, &cfg.steps) {
+        root.join(&cfg.steps)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| root.join("steps"))
+    } else {
+        root.join(&cfg.steps)
+    };
+    let path = steps_dir.join("world.js");
     if path.exists() {
         // Never overwrite a World the repo already has.
         return Ok(None);
@@ -383,7 +391,16 @@ pub fn write_js_world_if_missing(root: &Path) -> Result<Option<PathBuf>, String>
     if crate::config::existing_product(root) {
         return Ok(None);
     }
-    std::fs::create_dir_all(root.join(&cfg.steps)).map_err(|e| e.to_string())?;
+    let world_rel = path
+        .strip_prefix(root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let writes = cfg.write_zones_for("stepwright");
+    if !writes.iter().any(|z| crate::config::path_in_zone(&world_rel, z)) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(&steps_dir).map_err(|e| e.to_string())?;
     std::fs::write(&path, JS_WORLD).map_err(|e| e.to_string())?;
     Ok(Some(path))
 }
@@ -664,9 +681,14 @@ fn apply_js_step_stubs(
     needed: &[NeededStep],
 ) -> Result<Vec<String>, String> {
     let cfg = Config::load(root).unwrap_or_default();
-    let rel = format!("{}/{journey}.steps.js", cfg.steps.trim_end_matches('/'));
+    let rel = crate::config::step_fill_rel(&cfg, journey);
     let dest = root.join(&rel);
-    let others: Vec<StepDef> = list_step_files(root, &cfg.steps)
+    let step_root = dest
+        .parent()
+        .and_then(|p| p.strip_prefix(root).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| cfg.steps.clone());
+    let others: Vec<StepDef> = list_step_files(root, &step_root)
         .into_iter()
         .filter(|p| p != &rel)
         .flat_map(|p| {
@@ -872,7 +894,15 @@ pub fn fill_all_js_pending_oracles(root: &Path) -> Result<Vec<String>, String> {
 
 fn ensure_js_world_resets(root: &Path) {
     let cfg = Config::load(root).unwrap_or_default();
-    let path = root.join(&cfg.steps).join("world.js");
+    let steps_dir = if crate::config::zone_names_file(root, &cfg.steps) {
+        root.join(&cfg.steps)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| root.join("steps"))
+    } else {
+        root.join(&cfg.steps)
+    };
+    let path = steps_dir.join("world.js");
     let path = if path.is_file() {
         path
     } else {

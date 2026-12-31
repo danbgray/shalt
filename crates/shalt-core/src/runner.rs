@@ -83,6 +83,13 @@ fn list_step_files_under(steps: &Path) -> Vec<std::path::PathBuf> {
     if !steps.exists() {
         return vec![];
     }
+    if steps.is_file() {
+        return if is_step_source(steps) {
+            vec![steps.to_path_buf()]
+        } else {
+            vec![]
+        };
+    }
     let Ok(rd) = walkdir::WalkDir::new(steps)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()

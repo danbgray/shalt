@@ -340,7 +340,10 @@ pub fn scenario_is_bound(feature: &Feature, sc: &Scenario, defs: &[StepDef]) -> 
         return false;
     }
     // Exactly one non-stub definition. Two copies (ambiguous) do not bind.
-    steps.iter().all(|st| matching_defs(defs, st).len() == 1)
+    steps.iter().all(|st| {
+        let m = matching_defs(defs, st);
+        m.len() == 1 && !m[0].stub
+    })
 }
 
 pub fn load_step_defs(root: &Path) -> Vec<StepDef> {

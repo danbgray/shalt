@@ -249,7 +249,7 @@ impl GuardedTurn {
         for z in &protected {
             let src = root.join(z);
             if src.exists() {
-                copy_tree(&src, &backup_dir.join(z))?;
+                copy_zone(&src, &backup_dir.join(z))?;
             }
         }
         Ok(Self {
@@ -325,11 +325,15 @@ impl GuardedTurn {
             let tgt = self.root.join(z);
             let bak = self.backup_dir.join(z);
             if tgt.exists() {
-                let _ = fs::remove_dir_all(&tgt);
+                if tgt.is_dir() {
+                    let _ = fs::remove_dir_all(&tgt);
+                } else {
+                    let _ = fs::remove_file(&tgt);
+                }
             }
             if bak.exists() {
-                let _ = copy_tree(&bak, &tgt);
-                bump_mtimes(&tgt);
+                let _ = copy_zone(&bak, &tgt);
+                bump_zone(&tgt);
             }
         }
     }
@@ -343,7 +347,14 @@ impl Drop for GuardedTurn {
     }
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn copy_zone(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_file() {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(src, dst)?;
+        return Ok(());
+    }
     fs::create_dir_all(dst)?;
     for (p, is_link) in iter_files(src) {
         if is_link {
@@ -359,9 +370,13 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn bump_mtimes(dir: &Path) {
+fn bump_zone(path: &Path) {
     let now = filetime_now();
-    for (p, is_link) in iter_files(dir) {
+    if path.is_file() {
+        let _ = filetime_set(path, now);
+        return;
+    }
+    for (p, is_link) in iter_files(path) {
         if !is_link {
             let _ = filetime_set(&p, now);
         }

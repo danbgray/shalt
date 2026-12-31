@@ -52,6 +52,9 @@ pub fn look_hash(root: &Path) -> String {
 }
 
 pub fn ux_needed(root: &Path, jobs: &[Job], project_id: &str) -> bool {
+    if crate::config::ui_disabled(root) {
+        return false;
+    }
     if !has_final_look(root) {
         return false;
     }

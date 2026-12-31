@@ -439,13 +439,11 @@ impl Ledger {
             }
             match results.get(&rid) {
                 None if !blocked.is_empty() => {
-                    if !is_harness_failure(blocked) {
-                        if e.first_colour.is_none() {
-                            e.first_colour = Some(RED.to_string());
-                            e.first_colour_at = Some(nows.clone());
-                        }
-                        e.was_ever_red = true;
+                    if e.first_colour.is_none() {
+                        e.first_colour = Some(RED.to_string());
+                        e.first_colour_at = Some(nows.clone());
                     }
+                    e.was_ever_red = true;
                     if e.status == GREEN {
                         let reg = serde_json::json!({
                             "at": nows, "rid": rid, "name": e.name, "run": run_id,
