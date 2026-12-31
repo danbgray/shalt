@@ -184,6 +184,43 @@ fn verify_detects_no_product_change_against_play_snapshot() {
 }
 
 #[test]
+fn file_write_zone_does_not_need_trailing_star() {
+    let t = TempDir::new().unwrap();
+    rivlet_like(t.path());
+    fs::write(
+        t.path().join("shalt.toml"),
+        "[project]\nname = \"rivlet_mrp\"\nstack = \"javascript\"\n\n[zones]\nsrc = [\"web/src/shop/workday\"]\nsteps = [\"rivlet/tests\"]\n\n[zones.implementer]\nwrite = [\"web/src/shop/workday/traffic.js\"]\nread = [\"spec\", \"web/src/shop/workday/traffic.js\"]\n",
+    )
+    .unwrap();
+    ensure_workspace(t.path(), "javascript", "rivlet_mrp").unwrap();
+    assert!(
+        t.path().join("web/src/shop/workday/traffic.js").is_file(),
+        "file zone must stay a file"
+    );
+    assert!(
+        !t.path().join("web/src/shop/workday/traffic.js").is_dir(),
+        "must not mkdir a file zone"
+    );
+    let mut writer = FnBackend {
+        f: |stage: &Path| {
+            fs::write(
+                stage.join("web/src/shop/workday/traffic.js"),
+                "export function workdayTraffic() { return ['open']; }\n",
+            )
+            .unwrap();
+        },
+    };
+    let res = run_role(t.path(), "implementer", "p", &mut writer, false).unwrap();
+    assert!(
+        res.wrote.iter().any(|w| w.contains("traffic.js")),
+        "{:?}",
+        res.wrote
+    );
+    let body = fs::read_to_string(t.path().join("web/src/shop/workday/traffic.js")).unwrap();
+    assert!(body.contains("open"), "{body}");
+}
+
+#[test]
 fn user_zones_survive_onboard_wrap() {
     let t = TempDir::new().unwrap();
     rivlet_like(t.path());

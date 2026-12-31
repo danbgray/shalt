@@ -31,8 +31,23 @@ fn parse_existing_dir(s: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 const VALUE_FLAGS: &[&str] = &[
-    "--root", "--backend", "--fixtures", "--base-url", "--port", "--color", "--by", "--tags",
-    "--format", "--prompt", "-p",
+    "--root",
+    "--backend",
+    "--fixtures",
+    "--base-url",
+    "--timeout",
+    "--port",
+    "--color",
+    "--by",
+    "--tags",
+    "--format",
+    "--prompt",
+    "-p",
+    "--engine",
+    "--budget",
+    "--seed",
+    "--max-steps",
+    "--max-turns",
 ];
 
 #[derive(Parser)]
@@ -1089,7 +1104,7 @@ fn run(cli: Cli) -> Result<i32, i32> {
                 cli.backend.as_str()
             };
             match shalt_core::onboard_project(&path, prompt, backend, cli.model.as_deref().unwrap_or("")) {
-                Ok((p, _job)) => {
+                Ok(p) => {
                     println!("onboarded {} as {}", p.path, p.id);
                     println!("wrapped existing repo. Add a feature with: shalt author \"Add ...\"");
                     println!("then: shalt approve --yes && shalt play");
@@ -2882,6 +2897,21 @@ mod arg_tests {
         assert_eq!(
             out(inject_do(s(&["shall", "--backend", "qwen", "total", "invoices"]))),
             ["shall", "--backend", "qwen", "do", "total", "invoices"]
+        );
+    }
+
+    #[test]
+    fn timeout_space_value_is_not_a_subcommand() {
+        assert_eq!(
+            out(inject_do(s(&[
+                "shalt",
+                "--timeout",
+                "900",
+                "play",
+                "--max-steps",
+                "4"
+            ]))),
+            ["shalt", "--timeout", "900", "play", "--max-steps", "4"]
         );
     }
 

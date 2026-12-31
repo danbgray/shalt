@@ -547,7 +547,23 @@ struct ComposeBody {
 
 async fn api_compose(State(app): State<Arc<App>>, Json(body): Json<ComposeBody>) -> impl IntoResponse {
     let started = if let Some(path) = body.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        onboard_project(std::path::Path::new(path), &body.prompt, &body.backend, &body.model)
+        onboard_project(std::path::Path::new(path), &body.prompt, &body.backend, &body.model).map(|project| {
+            let mut q = shalt_core::jobs::JobQueue::load();
+            let backend = if body.backend.trim().is_empty() {
+                "qwen"
+            } else {
+                body.backend.as_str()
+            };
+            let job = q.enqueue_full(
+                shalt_core::jobs::JobKind::Author,
+                &project.id,
+                &body.prompt,
+                backend,
+                &body.model,
+            );
+            let _ = q.save();
+            (project, job)
+        })
     } else {
         start_project(ComposeRequest {
             prompt: body.prompt,

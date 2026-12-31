@@ -801,6 +801,7 @@ fn finish_err(job_id: &str, stopped: &str) -> Result<String, String> {
             job_id,
             "old model call dropped — Play continues on the new one",
         );
+        q.set_status(job_id, JobStatus::Interrupted);
         let _ = q.save();
         return Err(stopped.to_string());
     }
@@ -2247,7 +2248,48 @@ pub fn switch_play_model(
 }
 
 /// One stage of the thin loop: resume or enqueue, then execute.
+fn supersede_stale_author(project_id: &str) {
+    let Some(p) = Org::load().get(project_id).cloned() else {
+        return;
+    };
+    let root = PathBuf::from(&p.path);
+    let led = Ledger::load(&root.join(".shalt/ledger.json")).unwrap_or_default();
+    let approved = led
+        .spec_lock
+        .as_object()
+        .map(|o| !o.is_empty())
+        .unwrap_or(false);
+    if !approved {
+        return;
+    }
+    let mut q = JobQueue::load();
+    let ids: Vec<String> = q
+        .jobs
+        .iter()
+        .filter(|j| {
+            j.project_id == project_id
+                && j.kind == JobKind::Author
+                && matches!(
+                    j.status,
+                    JobStatus::Pending
+                        | JobStatus::Running
+                        | JobStatus::Paused
+                        | JobStatus::Interrupted
+                        | JobStatus::Waiting
+                )
+        })
+        .map(|j| j.id.clone())
+        .collect();
+    for id in ids {
+        q.append(&id, "superseded — approved spec already exists");
+        q.set_status(&id, JobStatus::Done);
+    }
+    let _ = q.save();
+}
+
+/// One stage of the thin loop: resume or enqueue, then execute.
 pub fn play_step(project_id: &str) -> Result<PlayOutcome, String> {
+    supersede_stale_author(project_id);
     let mut q = JobQueue::load();
     let ids = q.resumable_for_project(project_id);
     let job = if let Some(id) = ids.into_iter().next() {
@@ -2275,6 +2317,13 @@ pub fn play_step(project_id: &str) -> Result<PlayOutcome, String> {
         }
         Err(e) => {
             println!("PLAY failed stage={} job={} {e}", kind_phase(kind), id);
+            let mut q = JobQueue::load();
+            if let Some(j) = q.get(&id) {
+                if j.status == JobStatus::Running {
+                    q.set_status(&id, JobStatus::Interrupted);
+                    let _ = q.save();
+                }
+            }
             e
         }
     };

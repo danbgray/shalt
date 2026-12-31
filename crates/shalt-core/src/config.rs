@@ -235,6 +235,21 @@ fn normalize_zone(s: &str) -> String {
     s.trim().trim_start_matches("./").trim_end_matches('/').replace('\\', "/")
 }
 
+fn zone_names_file(root: &Path, zone: &str) -> bool {
+    let p = root.join(zone);
+    if p.is_file() {
+        return true;
+    }
+    if p.is_dir() {
+        return false;
+    }
+    Path::new(zone)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| !ext.is_empty())
+        .unwrap_or(false)
+}
+
 fn rewrite_zone_roots(root: &Path, cfg: &Config) -> Result<(), String> {
     let path = root.join(CONFIG_NAME);
     let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -1006,12 +1021,12 @@ pub fn ensure_workspace(root: &Path, stack: &str, name: &str) -> Result<Preset, 
         std::fs::create_dir_all(root.join(d)).map_err(|e| e.to_string())?;
     }
     for steps in &cfg.steps_roots {
-        if !steps.contains('*') {
+        if !steps.contains('*') && !zone_names_file(root, steps) {
             std::fs::create_dir_all(root.join(steps)).map_err(|e| e.to_string())?;
         }
     }
     let any_src = cfg.src_roots.iter().any(|s| root.join(s).exists());
-    if !any_src && !cfg.src.contains('*') {
+    if !any_src && !cfg.src.contains('*') && !zone_names_file(root, &cfg.src) {
         std::fs::create_dir_all(root.join(&cfg.src)).map_err(|e| e.to_string())?;
     }
     if stack == "python" {
