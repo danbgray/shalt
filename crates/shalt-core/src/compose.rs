@@ -680,6 +680,20 @@ pub fn backend_for_job(job: &Job) -> Result<OpenAICompatBackend, String> {
             }
         });
     let mut backend = OpenAICompatBackend::from_preset(preset, model, cli_base.as_deref())?;
+    if let Some(org) = crate::org::Org::load().get(&job.project_id).cloned() {
+        if let Ok(cfg) = crate::config::Config::load(std::path::Path::new(&org.path)) {
+            if cfg.model_timeout > 0 {
+                backend.timeout_secs = cfg.model_timeout;
+            }
+        }
+    }
+    if let Ok(s) = std::env::var("SHALT_TIMEOUT") {
+        if let Ok(n) = s.parse::<u64>() {
+            if n > 0 {
+                backend.timeout_secs = n;
+            }
+        }
+    }
     if job.backend.is_empty() || job.model.is_empty() {
         let mut q = JobQueue::load();
         q.set_agent(&job.id, &backend.name, &backend.model);
@@ -820,7 +834,10 @@ pub fn backend_for_job(job: &Job) -> Result<OpenAICompatBackend, String> {
                         let _ = q.save();
                         return Ok(a);
                     }
-                    if crate::org::Org::yolo(&j.project_id) && q.adopt_guess(&jid_ask) {
+                    let headless = crate::org::Org::yolo(&j.project_id)
+                        || std::env::var("SHALT_HEADLESS").ok().as_deref() == Some("1")
+                        || !std::io::IsTerminal::is_terminal(&std::io::stdin());
+                    if headless && q.adopt_guess(&jid_ask) {
                         if let Some(a) = q.take_answer(&jid_ask) {
                             q.append(
                                 &jid_ask,
@@ -1191,7 +1208,7 @@ pub fn execute_author(job_id: &str) -> Result<String, String> {
             &author_prompt_with_spec(
                 &job.prompt,
                 &job.turns,
-                job.onboard || crate::config::existing_product(&root),
+                false,
                 &spec_snapshot(&root),
             ),
         );
@@ -1226,6 +1243,14 @@ pub fn execute_author(job_id: &str) -> Result<String, String> {
                         job_id,
                         "seed stands — last writer did not override",
                     );
+                    let _ = q.save();
+                    break;
+                }
+                let body = crate::spec::skeleton_feature(&job.prompt);
+                let dest = root.join("spec/feature.feature");
+                let _ = std::fs::create_dir_all(root.join("spec"));
+                if std::fs::write(&dest, &body).is_ok() {
+                    q.append(job_id, "repaired spec with a Scenario skeleton from the request");
                     let _ = q.save();
                     break;
                 }

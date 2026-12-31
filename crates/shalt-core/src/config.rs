@@ -157,6 +157,8 @@ pub struct Config {
     pub env: HashMap<String, String>,
     /// Yolo empty/non-answers retry this many times before parking for a human.
     pub guess_tries: u32,
+    /// HTTP timeout for model calls. 0 means pick from the backend URL.
+    pub model_timeout: u64,
 }
 
 impl Default for Config {
@@ -177,6 +179,7 @@ impl Default for Config {
             timeout: 900,
             env: HashMap::new(),
             guess_tries: 5,
+            model_timeout: 0,
         }
     }
 }
@@ -191,6 +194,13 @@ struct Raw {
     zones: Option<toml::Value>,
     #[serde(default)]
     ask: AskRaw,
+    #[serde(default)]
+    model: ModelRaw,
+}
+
+#[derive(Deserialize, Default)]
+struct ModelRaw {
+    timeout: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -364,6 +374,11 @@ impl Config {
         if let Some(n) = raw.ask.guess_tries {
             if n > 0 {
                 cfg.guess_tries = n;
+            }
+        }
+        if let Some(t) = raw.model.timeout {
+            if t > 0 {
+                cfg.model_timeout = t;
             }
         }
         cfg.env = raw.runner.env;
@@ -962,12 +977,20 @@ pub fn ensure_workspace(root: &Path, stack: &str, name: &str) -> Result<Preset, 
         write_config(root, stack, name)?
     };
     let mut cfg = Config::load(root).unwrap_or_default();
+    // User-set [zones] win. Inference only fills gaps on a fresh wrap, or
+    // when the configured src root is missing and the file still has the
+    // preset default (`src` / `tests`).
+    let zones_are_preset_default = cfg.src_roots == vec![cfg.src.clone()]
+        && (cfg.src == "src" || cfg.src == "src/main/java")
+        && (cfg.steps == "steps" || cfg.steps == "tests");
     let nested_layout = !root.join("src").is_dir()
         || infer_zone_roots(root, "")
             .0
             .iter()
             .any(|s| s.contains('/'));
-    if nested_layout || (had_config && !root.join(&cfg.src).exists()) {
+    let fill_gaps = nested_layout
+        && (!had_config || (zones_are_preset_default && !root.join(&cfg.src).exists()));
+    if fill_gaps {
         let (src_roots, steps_roots) = infer_zone_roots(root, "");
         if !src_roots.is_empty() {
             cfg.src = src_roots[0].clone();

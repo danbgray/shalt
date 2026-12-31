@@ -114,6 +114,90 @@ fn play_exits_nonzero_when_the_product_does_not_change() {
 }
 
 #[test]
+fn approve_yes_without_features_sets_headless_and_exits_nonzero() {
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    existing_js(t.path());
+    let init = shalt()
+        .env("SHALT_HOME", home.path())
+        .args(["--root", t.path().to_str().unwrap(), "init", "--stack", "javascript"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    let approve = shalt()
+        .env("SHALT_HOME", home.path())
+        .args(["--root", t.path().to_str().unwrap(), "approve", "--yes", "--by", "test"])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&approve.stdout),
+        String::from_utf8_lossy(&approve.stderr)
+    );
+    assert!(!approve.status.success(), "{text}");
+    assert!(text.contains("no feature files"), "{text}");
+    assert!(text.contains("headless"), "{text}");
+    let play = shalt()
+        .env("SHALT_HOME", home.path())
+        .args(["--root", t.path().to_str().unwrap(), "play", "--max-steps", "1"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&play.stderr);
+    assert!(
+        !err.contains("needs a TTY"),
+        "approve --yes must enable headless even with no features:\n{err}"
+    );
+}
+
+#[test]
+fn play_stops_after_repeated_identical_author_failures() {
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    existing_js(t.path());
+    let wrap = shalt()
+        .env("SHALT_HOME", home.path())
+        .args(["--root", t.path().to_str().unwrap(), "onboard", t.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        wrap.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&wrap.stdout),
+        String::from_utf8_lossy(&wrap.stderr)
+    );
+    let play = shalt()
+        .env("SHALT_HOME", home.path())
+        .env("OPENAI_API_KEY", "ollama")
+        .args([
+            "--root",
+            t.path().to_str().unwrap(),
+            "--backend",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model=qwen4-128k:latest",
+            "--timeout",
+            "2",
+            "play",
+            "--yolo",
+            "--max-steps",
+            "12",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&play.stdout),
+        String::from_utf8_lossy(&play.stderr)
+    );
+    assert!(!play.status.success(), "{text}");
+    assert!(
+        text.contains("stopped after 3 identical") || text.matches("PLAY start").count() <= 4,
+        "must not burn 12 identical author jobs:\n{text}"
+    );
+}
+
+#[test]
 fn play_without_tty_fails_fast_unless_yolo_or_approve_yes() {
     let t = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();

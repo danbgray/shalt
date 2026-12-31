@@ -100,25 +100,55 @@ Every model subcommand honors `--backend`, `--base-url`, and `--model`, includin
 
 Play on a tree that has no `shalt.toml` wraps it first (`ensure_workspace`). `approve --yes` turns on non-interactive Play (yolo). Without a TTY, Play fails fast unless yolo is on.
 
-Headless monorepo slice on local qwen through an OpenAI-compatible endpoint:
+`onboard` wraps the tree and registers it. It does not author a spec. A feature request belongs on `shalt author`. `onboard --prompt` only seeds the plan note; it does not run the model.
+
+Headless **add a feature** on an existing monorepo, local qwen through an OpenAI-compatible endpoint:
 
 ```bash
 export OPENAI_API_KEY=ollama
 # rivlet_mrp slice checkout; no root package.json or src/
+# write shalt.toml first if the slice is narrower than the whole monorepo
+shalt --root . onboard .
 shalt --root . \
   --backend openai \
   --base-url http://127.0.0.1:11434/v1 \
   --model=qwen4-128k:latest \
-  onboard . --prompt "Characterize web/src/shop/workday. Do not invent features."
-# confirm shalt.toml [zones] lists web/src and rivlet/tests (edit if the slice is narrower)
+  --timeout 900 \
+  author "Add workday traffic counts for open purchase orders."
 shalt --root . approve --yes --by you
 shalt --root . \
   --backend openai \
   --base-url http://127.0.0.1:11434/v1 \
   --model=qwen4-128k:latest \
+  --timeout 900 \
   play --max-steps 40
 shalt --root . verify
 ```
+
+Example `shalt.toml` for a workday slice:
+
+```toml
+[project]
+name = "rivlet_mrp"
+stack = "javascript"
+
+[zones]
+src = ["web/src/shop/workday"]
+steps = ["rivlet/tests"]
+
+[zones.implementer]
+write = ["web/src/shop/workday"]
+read = ["spec", "contract", "web/src/shop/workday"]
+
+[zones.stepwright]
+write = ["rivlet/tests", "contract"]
+read = ["spec", "rivlet/tests", "contract"]
+
+[model]
+timeout = 900
+```
+
+User-set `[zones]` survive onboard. Inference fills roots only when wrapping a tree that has no config yet. `approve --yes` enables headless Play even when `spec/` is still empty, and still exits nonzero until feature files exist. Play stops after three identical failed author jobs. `read_file` accepts `offset` and `limit`. Author writes that omit `#observe:` are repaired by inserting a default observe line from the Then text.
 
 `verify` fails when scenarios are not backed by real step code, when product roots were never built, or when Play started and product/test trees did not change while scenarios are still not green. `play` exits nonzero unless every scenario is green.
 

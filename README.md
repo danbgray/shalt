@@ -163,8 +163,8 @@ shall --model=qwen3.5:2b …    pin this model
 shall <sentence>              spec, y/n each scenario, then tests
 shall --yes <sentence>        accept every scenario, then tests
 shalt init [--stack NAME]
-shalt onboard PATH
-shalt author "…"
+shalt onboard PATH          wrap an existing repo; does not author
+shalt author "…"            feature request → spec/*.feature
 shalt approve --yes --by you  re-lock hashes after you edit the spec
 shalt steps / shalt build / shalt run
 shalt status / shalt verify / shalt tree / shalt stories
