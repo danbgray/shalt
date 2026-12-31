@@ -835,11 +835,7 @@ fn wait_if_parked(job_id: &str) -> Result<(), String> {
 }
 
 fn steps_target_rel(cfg: &Config, journey: &str) -> String {
-    if cfg.stack == "javascript" {
-        format!("{}/{journey}.steps.js", cfg.steps.trim_end_matches('/'))
-    } else {
-        format!("{}/shalt.rs", cfg.steps.trim_end_matches('/'))
-    }
+    crate::config::step_fill_rel(cfg, journey)
 }
 
 fn stepwright_brief(root: &Path, journey: &str, model: &str, extra: &str) -> String {
@@ -2350,18 +2346,21 @@ pub fn play_loop(project_id: &str, max_steps: usize) -> Result<Vec<PlayTick>, St
             }
             PlayOutcome::Tick(t) => {
                 let stop = JobQueue::load().get(&t.job_id).cloned().and_then(|j| {
-                    if j.status != JobStatus::Failed {
+                    if !matches!(j.status, JobStatus::Failed | JobStatus::Interrupted) {
                         return None;
                     }
                     let q = JobQueue::load();
+                    let key = failure_key(&j);
                     let n = q
                         .jobs
                         .iter()
                         .rev()
                         .filter(|x| x.project_id == j.project_id && x.kind == j.kind)
-                        .filter(|x| x.status == JobStatus::Failed)
+                        .filter(|x| {
+                            matches!(x.status, JobStatus::Failed | JobStatus::Interrupted)
+                        })
                         .take(3)
-                        .filter(|x| x.error == j.error)
+                        .filter(|x| x.error == j.error || failure_key(x) == key)
                         .count();
                     if n >= 3 {
                         Some(format!(

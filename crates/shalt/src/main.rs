@@ -60,7 +60,7 @@ struct Cli {
     #[arg(long)]
     fixtures: Option<PathBuf>,
     /// Model id (`--model=qwen3.5:2b`). Pass `--model` alone to list and pick.
-    #[arg(long, global = true, require_equals = true, num_args = 0..=1, default_missing_value = "")]
+    #[arg(long, global = true, num_args = 0..=1, default_missing_value = "")]
     model: Option<String>,
     #[arg(long)]
     base_url: Option<String>,
@@ -546,7 +546,15 @@ fn inject_do(mut args: Vec<OsString>) -> Vec<OsString> {
         if s.starts_with('-') {
             if s == "--model" {
                 if let Some(next) = args.get(i + 1).and_then(|a| a.to_str()) {
-                    if looks_like_model(next) {
+                    let rest_has_command = args[i + 2..]
+                        .iter()
+                        .filter_map(|a| a.to_str())
+                        .any(|a| COMMANDS.contains(&a));
+                    if looks_like_model(next)
+                        || (!next.starts_with('-')
+                            && !COMMANDS.contains(&next)
+                            && rest_has_command)
+                    {
                         args[i] = OsString::from(format!("--model={next}"));
                         args.remove(i + 1);
                         i += 1;

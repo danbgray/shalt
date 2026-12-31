@@ -319,6 +319,9 @@ pub fn frame_is_drawn(root: &Path, fr: &Frame) -> bool {
 }
 
 pub fn design_needed(root: &Path, features: &[Feature]) -> bool {
+    if crate::config::ui_disabled(root) {
+        return false;
+    }
     pick_design_journey(root, features, "").is_some()
 }
 
@@ -1160,6 +1163,9 @@ pub fn promote_sketch_to_final(root: &Path) {
 }
 
 pub fn promote_final_if_green(root: &Path, led: &Ledger) {
+    if crate::config::ui_disabled(root) {
+        return;
+    }
     if led.entries.values().any(|e| e.status == GREEN) {
         promote_sketch_to_final(root);
         let _ = crate::scaffold::promote_prototype(root);

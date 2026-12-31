@@ -92,6 +92,12 @@ pub fn focused_stepwright_rels(root: &Path, focus: &str) -> Vec<String> {
     }
     if cfg.stack == "javascript" {
         for steps_root in &cfg.steps_roots {
+            if crate::config::zone_names_file(root, steps_root) {
+                if root.join(steps_root).is_file() {
+                    out.push(steps_root.clone());
+                }
+                continue;
+            }
             let world = format!("{}/world.js", steps_root.trim_end_matches('/'));
             if root.join(&world).is_file() {
                 out.push(world);
@@ -100,6 +106,10 @@ pub fn focused_stepwright_rels(root: &Path, focus: &str) -> Vec<String> {
             if root.join(&steps).is_file() {
                 out.push(steps);
             }
+        }
+        let fill = crate::config::step_fill_rel(&cfg, focus);
+        if root.join(&fill).is_file() && !out.iter().any(|p| p == &fill) {
+            out.push(fill);
         }
     } else {
         for steps_root in &cfg.steps_roots {
@@ -381,14 +391,29 @@ fn mirror_back(stage: &Path, root: &Path, zones: &[&str]) -> std::io::Result<(Ve
 }
 
 fn allowed_focused_writes(cfg: &Config, focus: &str) -> Vec<String> {
-    let mut v = Vec::new();
+    let mut v = vec![crate::config::step_fill_rel(cfg, focus)];
+    if let Some(writes) = cfg.role_write.get("stepwright") {
+        for z in writes {
+            if z != "contract" && !v.iter().any(|x| x == z) {
+                v.push(z.clone());
+            }
+        }
+    }
     if cfg.stack == "javascript" {
         for steps in &cfg.steps_roots {
-            v.push(format!("{}/{focus}.steps.js", steps.trim_end_matches('/')));
+            if !crate::config::zone_names_file_guess_pub(steps) {
+                let p = format!("{}/{focus}.steps.js", steps.trim_end_matches('/'));
+                if !v.iter().any(|x| x == &p) {
+                    v.push(p);
+                }
+            }
         }
     } else {
         for steps in &cfg.steps_roots {
-            v.push(format!("{}/shalt.rs", steps.trim_end_matches('/')));
+            let p = format!("{}/shalt.rs", steps.trim_end_matches('/'));
+            if !v.iter().any(|x| x == &p) {
+                v.push(p);
+            }
         }
         if v.is_empty() {
             v.push("tests/shalt.rs".into());
