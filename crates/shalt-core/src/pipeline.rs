@@ -342,7 +342,9 @@ pub fn continue_project(project_id: &str) -> Result<Option<Job>, String> {
     }
     {
         let existing = load_specs(&root.join("spec"), false).unwrap_or_default();
-        if crate::spec::gherkin_scenario_count(&existing) == 0 {
+        if crate::spec::gherkin_scenario_count(&existing) == 0
+            && !crate::config::existing_product(&root)
+        {
             let plan = crate::talk::load_plan(&root, "");
             let _ = crate::spec::seed_spec_from_plan(&root, &plan);
         }
@@ -466,7 +468,12 @@ pub fn continue_project(project_id: &str) -> Result<Option<Job>, String> {
             )
         })
     };
-    let (backend, model) = if kind == JobKind::Steps {
+    let (backend, model) = if let (Some(b), m) = {
+        let (b, m, _) = crate::compose::play_cli_override();
+        (b, m)
+    } {
+        (b, m.unwrap_or_default())
+    } else if kind == JobKind::Steps {
         pin_write()
     } else if kind == JobKind::Author && empty_spec {
         match empty_spec_author_next(&q, project_id) {
@@ -1703,6 +1710,9 @@ fn continue_after_stall(job: &mut Job, fills: usize, secs: f64) -> bool {
 }
 
 fn escalate_writer(job: &mut Job) -> bool {
+    if crate::compose::play_cli_override().1.is_some() {
+        return false;
+    }
     let installed = installed_local();
     let skip_flash = crate::api::heavy_review_loaded();
     let Some((backend, model)) =
@@ -2284,11 +2294,62 @@ pub fn play_loop(project_id: &str, max_steps: usize) -> Result<Vec<PlayTick>, St
         match play_step(project_id)? {
             PlayOutcome::Idle => {
                 println!("PLAY idle");
-                return Ok(ticks);
+                return play_loop_finish(project_id, ticks);
             }
             PlayOutcome::Tick(t) => ticks.push(t),
         }
     }
     println!("PLAY done steps={}", ticks.len());
+    play_loop_finish(project_id, ticks)
+}
+
+fn play_loop_finish(project_id: &str, ticks: Vec<PlayTick>) -> Result<Vec<PlayTick>, String> {
+    let org = Org::load();
+    let Some(p) = org.get(project_id) else {
+        return Err(format!("unknown project {project_id}"));
+    };
+    let root = PathBuf::from(&p.path);
+    let q = JobQueue::load();
+    let failed: Vec<String> = ticks
+        .iter()
+        .filter_map(|t| {
+            q.get(&t.job_id).and_then(|j| {
+                if matches!(j.status, JobStatus::Failed | JobStatus::Interrupted) {
+                    Some(format!("{}: {}", t.job_id, j.error))
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+    let features = load_specs(&root.join("spec"), false).unwrap_or_default();
+    let mut led = Ledger::load(&root.join(".shalt/ledger.json")).unwrap_or_default();
+    led.sync_spec(&features);
+    let mut problems = audit_in(Some(&root), &led, &features);
+    let board = Board::load(&root.join(".shalt/board.json"));
+    problems.extend(verify_drift(&board, &features));
+    problems.extend(crate::mockups::verify_mockups(&root, &features));
+    let remaining = led
+        .entries
+        .values()
+        .filter(|e| e.status != GREEN && e.status != ORPHAN)
+        .count();
+    if !failed.is_empty() || remaining > 0 || !problems.is_empty() || next_stage(&root) != Stage::Idle
+    {
+        let mut why = Vec::new();
+        if !failed.is_empty() {
+            why.push(format!("failed jobs: {}", failed.join("; ")));
+        }
+        if remaining > 0 {
+            why.push(format!("{remaining} scenario(s) not green"));
+        }
+        if next_stage(&root) != Stage::Idle {
+            why.push(format!("stopped at {:?}", next_stage(&root)));
+        }
+        if !problems.is_empty() {
+            why.push(problems.join("; "));
+        }
+        return Err(why.join(" · "));
+    }
     Ok(ticks)
 }

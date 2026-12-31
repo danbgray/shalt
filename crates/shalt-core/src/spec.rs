@@ -489,6 +489,9 @@ pub fn seed_spec_from_plan(root: &Path, plan: &str) -> Result<Vec<String>, Strin
     if gherkin_scenario_count(&existing) > 0 {
         return Ok(Vec::new());
     }
+    if crate::config::existing_product(root) {
+        return Ok(Vec::new());
+    }
     let p = plan.to_ascii_lowercase();
     let mut wrote = Vec::new();
     for (name, body, hit) in seed_feature_bodies() {

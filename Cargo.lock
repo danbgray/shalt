@@ -3137,6 +3137,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shalt-core",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tower-http",

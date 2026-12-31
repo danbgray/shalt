@@ -346,6 +346,40 @@ fn filetime_set(p: &Path, t: SystemTime) -> std::io::Result<()> {
     f.set_modified(t)
 }
 
+fn unbound_or_stub_scenarios(
+    root: &Path,
+    features: &[Feature],
+    defs: &[crate::bindings::StepDef],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if features.iter().all(|f| f.scenarios.is_empty()) {
+        problems.push("no scenarios in spec/ — nothing to verify".into());
+        return problems;
+    }
+    if defs.is_empty() {
+        problems.push(
+            "scenarios are not backed by step code: no step definitions on disk".into(),
+        );
+    } else if defs.iter().all(|d| d.stub) {
+        problems.push(
+            "scenarios are not backed by real step code: every step body is still a stub".into(),
+        );
+    }
+    for f in features {
+        for s in &f.scenarios {
+            if !crate::bindings::scenario_is_bound(f, s, defs) {
+                let rid = s.rid.clone().unwrap_or_default();
+                problems.push(format!(
+                    "scenario not backed by real step code: {rid} {}",
+                    s.name
+                ));
+            }
+        }
+    }
+    let _ = root;
+    problems
+}
+
 pub fn audit(ledger: &Ledger, features: &[Feature]) -> Vec<String> {
     audit_in(None, ledger, features)
 }
@@ -357,6 +391,13 @@ pub fn audit_in(root: Option<&Path>, ledger: &Ledger, features: &[Feature]) -> V
         let defs = crate::bindings::load_step_defs(root);
         problems.extend(crate::oracles::lint_then_defs(&defs));
         problems.extend(crate::oracles::lint_http_observe(&defs, features));
+        problems.extend(unbound_or_stub_scenarios(root, features, &defs));
+        if crate::config::src_unbuilt(root) {
+            problems.push(
+                "nothing was built: src/ is missing or still a Shalt stub — Play produced no product"
+                    .into(),
+            );
+        }
     }
     for (file, name) in duplicate_rids(features) {
         problems.push(format!("duplicate scenario id: {file} :: {name}"));

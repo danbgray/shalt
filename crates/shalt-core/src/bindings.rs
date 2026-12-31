@@ -529,7 +529,16 @@ pub fn fill_target_steps_rel(root: &Path) -> Option<String> {
     if t.journey.trim().is_empty() {
         return None;
     }
-    Some(format!("steps/{}.steps.js", t.journey))
+    let cfg = Config::load(root).unwrap_or_default();
+    if cfg.stack == "javascript" {
+        Some(format!(
+            "{}/{}.steps.js",
+            cfg.steps.trim_end_matches('/'),
+            t.journey
+        ))
+    } else {
+        Some("tests/shalt.rs".into())
+    }
 }
 
 /// Native Ollama ignores tool_choice. If the model dumps a steps file in
@@ -590,6 +599,9 @@ pub fn is_steps_fill_path(path: &str) -> bool {
         return false;
     }
     let name = p.rsplit('/').next().unwrap_or(p);
+    if p == "tests/shalt.rs" || name == "shalt.rs" && p.starts_with("tests/") {
+        return true;
+    }
     if name == "world.js" || !name.ends_with(".steps.js") {
         return false;
     }
