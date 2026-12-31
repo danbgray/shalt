@@ -11,6 +11,7 @@ pub mod compose;
 pub mod config;
 pub mod credentials;
 pub mod git;
+pub mod hermes;
 pub mod deps;
 pub mod draft;
 pub mod integrity;

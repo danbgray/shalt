@@ -251,14 +251,20 @@ pub fn zone_names_file(root: &Path, zone: &str) -> bool {
     if p.is_file() {
         return true;
     }
-    if p.is_dir() {
-        return false;
-    }
-    Path::new(zone)
+    // A configured path with an extension is a file zone even when a mistaken
+    // directory of that name exists (`applyReassign.test.ts/`).
+    if Path::new(zone)
         .extension()
         .and_then(|s| s.to_str())
         .map(|ext| !ext.is_empty())
         .unwrap_or(false)
+    {
+        return true;
+    }
+    if p.is_dir() {
+        return false;
+    }
+    false
 }
 
 /// True when config or the spec says this slice has no UI surface.
@@ -576,9 +582,14 @@ impl Config {
             out = out.replace(&format!("{{{k}}}"), &v);
         }
         if zone_names_file(root, &self.steps) {
-            let glob = format!("{}/**/*.js", root.join(&self.steps).display());
             let file = root.join(&self.steps).display().to_string();
-            out = out.replace(&glob, &file);
+            for ext in ["js", "ts", "mjs", "cjs"] {
+                let glob = format!("{}/**/*.{ext}", root.join(&self.steps).display());
+                out = out.replace(&glob, &file);
+            }
+        }
+        if self.stack == "rust" {
+            out = rewrite_rust_test_command(&out, &self.steps);
         }
         out
     }
@@ -586,6 +597,50 @@ impl Config {
     pub fn uses_shell(&self) -> bool {
         self.command.contains('|') || self.command.contains('>') || self.command.contains("&&")
     }
+}
+
+/// Point `cargo test --test shalt` at a configured test file such as
+/// `crates/split/tests/counter_pay.rs`.
+pub fn rewrite_rust_test_command(command: &str, steps: &str) -> String {
+    let Some((manifest, test_name)) = rust_test_target(steps) else {
+        return command.to_string();
+    };
+    if !command.contains("cargo test") {
+        return command.to_string();
+    }
+    let mut out = command.to_string();
+    if let Some(m) = manifest {
+        if !out.contains("--manifest-path") {
+            out = out.replacen("cargo test", &format!("cargo test --manifest-path {m}"), 1);
+        }
+    }
+    if out.contains("--test ") {
+        if let Ok(re) = regex::Regex::new(r"--test\s+\S+") {
+            out = re.replace(&out, format!("--test {test_name}")).into_owned();
+        }
+    } else {
+        out = format!("{out} --test {test_name}");
+    }
+    out
+}
+
+pub fn rust_test_target(steps: &str) -> Option<(Option<String>, String)> {
+    let s = steps.replace('\\', "/");
+    let path = Path::new(&s);
+    let parent = path.parent()?;
+    if path.extension().and_then(|e| e.to_str()) == Some("rs")
+        && parent.file_name().and_then(|n| n.to_str()) == Some("tests")
+    {
+        let name = path.file_stem()?.to_str()?.to_string();
+        let crate_dir = parent.parent()?;
+        let manifest = if crate_dir.as_os_str().is_empty() || crate_dir == Path::new(".") {
+            None
+        } else {
+            Some(format!("{}/Cargo.toml", crate_dir.display()).replace('\\', "/"))
+        };
+        return Some((manifest, name));
+    }
+    None
 }
 
 pub fn write_config(root: &Path, stack: &str, name: &str) -> Result<Preset, String> {
