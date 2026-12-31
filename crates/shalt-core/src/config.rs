@@ -214,11 +214,31 @@ impl Config {
     pub fn load(root: &Path) -> Result<Self, String> {
         let path = root.join(CONFIG_NAME);
         if !path.exists() {
-            return Ok(Self::default());
+            let mut cfg = Self::default();
+            let stack = detect_stack(root);
+            if let Some(p) = preset(stack) {
+                cfg.command = p.command.into();
+                cfg.format = p.format.into();
+                cfg.report = p.report.into();
+                cfg.src = p.src.into();
+                cfg.steps = p.steps.into();
+                cfg.stack = stack.into();
+            }
+            return Ok(cfg);
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let raw: Raw = toml::from_str(&text).map_err(|e| e.to_string())?;
         let mut cfg = Self::default();
+        if let Some(s) = raw.project.get("stack") {
+            cfg.stack = s.clone();
+            if let Some(p) = preset(s) {
+                cfg.command = p.command.into();
+                cfg.format = p.format.into();
+                cfg.report = p.report.into();
+                cfg.src = p.src.into();
+                cfg.steps = p.steps.into();
+            }
+        }
         if let Some(c) = raw.runner.command {
             cfg.command = c;
         }
@@ -233,9 +253,6 @@ impl Config {
         }
         if let Some(s) = raw.zones.get("steps") {
             cfg.steps = s.clone();
-        }
-        if let Some(s) = raw.project.get("stack") {
-            cfg.stack = s.clone();
         }
         if let Some(n) = raw.project.get("name") {
             cfg.name = n.clone();
@@ -329,11 +346,88 @@ color = "auto"
     Ok(p)
 }
 
+fn src_has_ext(root: &Path, ext: &str) -> bool {
+    let src = root.join("src");
+    let Ok(rd) = std::fs::read_dir(&src) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        e.path()
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case(ext))
+            .unwrap_or(false)
+    })
+}
+
+fn file_looks_like_shalt_stub(body: &str) -> bool {
+    let t = body.trim();
+    t.is_empty()
+        || t.contains("The implementer writes this zone")
+        || t.contains("not implemented:")
+        || t == "export {};"
+        || t.ends_with("export {};")
+        || t.contains("Application crate. The implementer writes this zone")
+        || t.contains("Application module. The implementer writes this zone")
+}
+
+/// True when `src/` already holds product code that Shalt did not stub.
+pub fn existing_product(root: &Path) -> bool {
+    let src = root.join(&Config::load(root).unwrap_or_default().src);
+    if !src.is_dir() {
+        return false;
+    }
+    let mut stack = vec![src];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name == ".gitkeep" || name.ends_with(".md") {
+                continue;
+            }
+            // Shalt's JS harness writes these. They are not evidence of a
+            // pre-existing product.
+            if name == "store.js" || name == "server.js" {
+                continue;
+            }
+            let body = std::fs::read_to_string(&p).unwrap_or_default();
+            if !file_looks_like_shalt_stub(&body) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Greenfield Play filled nothing: `src/` is missing or still a Shalt stub.
+pub fn src_unbuilt(root: &Path) -> bool {
+    !existing_product(root)
+}
+
 pub fn detect_stack(root: &Path) -> &'static str {
-    if root.join("Cargo.toml").exists() {
+    let js_src = src_has_ext(root, "js") || src_has_ext(root, "mjs") || src_has_ext(root, "cjs");
+    let rust_src = root.join("src/lib.rs").is_file() || root.join("src/main.rs").is_file();
+    if root.join("package.json").exists() && (js_src || !root.join("Cargo.toml").exists()) {
+        "javascript"
+    } else if root.join("Cargo.toml").exists() && (rust_src || !js_src) {
         "rust"
     } else if root.join("package.json").exists() {
         "javascript"
+    } else if root.join("Cargo.toml").exists() {
+        "rust"
     } else if root.join("go.mod").exists() {
         "go"
     } else if root.join("pom.xml").exists() || root.join("build.gradle").exists() {

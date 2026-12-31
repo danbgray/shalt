@@ -213,7 +213,12 @@ fn stage_offences(stage: &Path, role: &str, cfg: &Config) -> HashMap<String, Vec
             .next()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .unwrap_or_else(|| "<stage root>".into());
-        if top == "shalt.toml" || top == "Cargo.toml" {
+        if top == "shalt.toml" || top == "Cargo.toml" || top == "package.json" {
+            continue;
+        }
+        // `.shalt/` is harness state. Focused stepwright stages fill-target.json
+        // so the writer can see which scenario to bind. Presence is not a write.
+        if top == ".shalt" {
             continue;
         }
         if is_link {
@@ -330,6 +335,7 @@ pub fn run_role_focused(
     }
     let zone_refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
     let before = snapshot(&stage, &zone_refs);
+    let shalt_before = snapshot(&stage, &[".shalt"]);
     let backup = tempfile::Builder::new().prefix("shalt-backup-").tempdir()?;
     let guard = GuardedTurn::enter(&root, role, backup.path())?;
     let transcript = backend.run(role, prompt, &stage).map_err(RoleError::Other)?;
@@ -357,6 +363,16 @@ pub fn run_role_focused(
                     }
                 }
             }
+        }
+    }
+    let shalt_after = snapshot(&stage, &[".shalt"]);
+    let shalt_diff = diff_snap(&shalt_before, &shalt_after);
+    if let Some(ch) = shalt_diff.get(".shalt") {
+        if !ch.is_empty() {
+            offences
+                .entry(".shalt".into())
+                .or_default()
+                .extend(ch.clone());
         }
     }
     if !offences.is_empty() {

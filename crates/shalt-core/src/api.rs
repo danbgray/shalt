@@ -21,6 +21,40 @@ const KEEP_TOOL_RESULTS: usize = 2;
 const COMPACT_TOOL_AFTER: usize = 2_000;
 pub const ASSUME_REPLY: &str = "The human is not taking questions this turn. Make a reasonable assumption, write it into the scenario as a concrete example, and continue.";
 
+fn json_count(v: &Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_u64().map(|n| n as i64))
+        .or_else(|| v.as_f64().map(|n| n.round() as i64))
+        .unwrap_or(0)
+}
+
+/// Token counts from OpenAI `usage` or Ollama `prompt_eval_count` / `eval_count`.
+pub fn usage_counts(data: &Value) -> (i64, i64) {
+    if let Some(u) = data.get("usage") {
+        let p = u
+            .get("prompt_tokens")
+            .or_else(|| u.get("input_tokens"))
+            .or_else(|| u.get("prompt_eval_count"))
+            .map(json_count)
+            .unwrap_or(0);
+        let c = u
+            .get("completion_tokens")
+            .or_else(|| u.get("output_tokens"))
+            .or_else(|| u.get("eval_count"))
+            .map(json_count)
+            .unwrap_or(0);
+        if p + c > 0 {
+            return (p, c);
+        }
+    }
+    let p = data
+        .get("prompt_eval_count")
+        .map(json_count)
+        .unwrap_or(0);
+    let c = data.get("eval_count").map(json_count).unwrap_or(0);
+    (p, c)
+}
+
 pub const ROLE_SYSTEM: &[(&str, &str)] = &[
     ("author", "You are the SPEC AUTHOR. Write spec/*.feature files in this exact shape only:\n@epic:<area>\nFeature: <name>\n  Scenario: <one behaviour>\n    Given <concrete setup>\n    When <one action>\n    Then <observable result>\nMarkdown headings (#) and bullet lists are refused. Each Scenario needs When and Then with real names, amounts, URLs. One behaviour per Scenario. Tag every Feature with @epic:<area>. Ask only about product facts (who, amount, rule) with a concrete guess. Never ask for ship dates, ETAs, or implementation calendars. Do not list_files. Write each feature file at most once, then done(). Do not write tests or src/. Only spec/."),
     ("designer", "You are the DESIGNER in a shalt pipeline. Layout only: fill beat regions under mockups/, not full HTML documents, not product nav, not a stylesheet. The shalt sketch sheet is the look (ink on paper). If kit.json has no platform, ask_human once (Phone, Tablet, or Desktop) with a guess; yolo takes the guess. Color, style, fonts, and layout wait for a separate design interview after every screen is drawn. shalt injects primary nav and beat list from THIS spec. One HTML file per journey at mockups/journeys/<journey>/<journey>.html; beats are data-rid sections. Per journey write mockups/journeys/<journey>/storyboard.json {journey,kind,spec_hash,frames:[{rid,file,caption}]}. Never write mockups/storyboard.json or HTML at the mockups root. Copy names, prices, and URLs from the spec. Clickable; unproven paths are a red stub. spec_hash must match the prompt. kind=none when there is no UI. Do not restyle controls or set light text on buttons. tokens.sketch.css is :root vars only if missing. tokens.final.css is the interview polish, one file for every mockup. Do not rewrite drawn journeys. Do not write spec/, tests, contract/, src/, or .shalt/. Call done() as soon as every empty beat has HTML and a storyboard frame."),
@@ -472,15 +506,13 @@ impl OpenAICompatBackend {
     }
 
     fn note_usage(&mut self, data: &Value) {
-        let u = match data.get("usage") {
-            Some(v) => v,
-            None => return,
-        };
-        let p = u.get("prompt_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
-        let c = u
-            .get("completion_tokens")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let (p, c) = usage_counts(data);
+        if p == 0 && c == 0 && data.get("usage").is_none()
+            && data.get("prompt_eval_count").is_none()
+            && data.get("eval_count").is_none()
+        {
+            return;
+        }
         self.last_prompt_tokens += p;
         self.last_completion_tokens += c;
         if let Some(cb) = &mut self.on_usage {

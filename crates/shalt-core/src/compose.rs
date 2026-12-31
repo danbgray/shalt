@@ -644,12 +644,41 @@ pub fn onboard_project(
 }
 
 /// Shared LLM controls so pause/play and ask work for author, stepwright, and implementer.
+pub fn play_cli_override() -> (Option<String>, Option<String>, Option<String>) {
+    let backend = std::env::var("SHALT_PLAY_BACKEND")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let model = std::env::var("SHALT_PLAY_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let base = std::env::var("SHALT_PLAY_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    (backend, model, base)
+}
+
 pub fn backend_for_job(job: &Job) -> Result<OpenAICompatBackend, String> {
-    let mut backend = OpenAICompatBackend::from_preset(
-        if job.backend.is_empty() { "qwen" } else { &job.backend },
-        if job.model.is_empty() { None } else { Some(job.model.as_str()) },
-        None,
-    )?;
+    let (cli_backend, cli_model, cli_base) = play_cli_override();
+    let preset = cli_backend
+        .as_deref()
+        .or_else(|| {
+            if job.backend.is_empty() {
+                None
+            } else {
+                Some(job.backend.as_str())
+            }
+        })
+        .unwrap_or("qwen");
+    let model = cli_model
+        .as_deref()
+        .or_else(|| {
+            if job.model.is_empty() {
+                None
+            } else {
+                Some(job.model.as_str())
+            }
+        });
+    let mut backend = OpenAICompatBackend::from_preset(preset, model, cli_base.as_deref())?;
     if job.backend.is_empty() || job.model.is_empty() {
         let mut q = JobQueue::load();
         q.set_agent(&job.id, &backend.name, &backend.model);
@@ -1053,6 +1082,9 @@ fn local_write_chain() -> Vec<String> {
 }
 
 fn hop_write_lane(job: &mut Job, why: &str) -> bool {
+    if play_cli_override().1.is_some() {
+        return false;
+    }
     let installed = local_write_chain();
     let skip_flash = crate::api::heavy_review_loaded();
     let Some((backend, model)) =
@@ -1125,7 +1157,9 @@ pub fn execute_author(job_id: &str) -> Result<String, String> {
     let _ = job.draft.restore_to(&root);
     let plan = crate::talk::load_plan(&root, &job.prompt);
     let existing = load_specs(&root.join("spec"), false).unwrap_or_default();
-    if crate::spec::gherkin_scenario_count(&existing) == 0 {
+    if crate::spec::gherkin_scenario_count(&existing) == 0
+        && !crate::config::existing_product(&root)
+    {
         match crate::spec::seed_spec_from_plan(&root, &plan) {
             Ok(files) if !files.is_empty() => {
                 let mut q = JobQueue::load();
@@ -1156,7 +1190,7 @@ pub fn execute_author(job_id: &str) -> Result<String, String> {
             &author_prompt_with_spec(
                 &job.prompt,
                 &job.turns,
-                job.onboard,
+                job.onboard || crate::config::existing_product(&root),
                 &spec_snapshot(&root),
             ),
         );

@@ -630,7 +630,7 @@ fn run(cli: Cli) -> Result<i32, i32> {
         }
         Cmd::Models => cmd_models(&cli),
         Cmd::Do { sentence } => cmd_specify(&cli, &root, &sentence.join(" ")),
-        Cmd::Play { max_steps, yolo } => cmd_play(&root, *max_steps, *yolo),
+        Cmd::Play { max_steps, yolo } => cmd_play(&cli, &root, *max_steps, *yolo),
         Cmd::Stop => cmd_stop(),
         Cmd::Design => cmd_design(&cli, &root),
         Cmd::Journal { action } => match action {
@@ -845,6 +845,14 @@ fn run(cli: Cli) -> Result<i32, i32> {
             if !any {
                 println!("all journeys already have step bindings");
             }
+            let defs = shalt_core::load_step_defs(&root);
+            if shalt_core::bindings::steps_needed(&root, &features, "")
+                || defs.is_empty()
+                || defs.iter().all(|d| d.stub)
+            {
+                eprintln!("steps did not bind real step code");
+                return Ok(1);
+            }
             Ok(0)
         }
         Cmd::Run { features } => cmd_run(&cli, &root, features),
@@ -947,6 +955,15 @@ fn run(cli: Cli) -> Result<i32, i32> {
                 }
             }
             print_report(&cli, &led, &features, &all_picks(&features), None, None);
+            let unfinished = led
+                .entries
+                .values()
+                .filter(|e| e.status != GREEN && e.status != ORPHAN)
+                .count();
+            if unfinished > 0 || !vis_green {
+                eprintln!("build finished with {unfinished} scenario(s) not green");
+                return Ok(1);
+            }
             Ok(0)
         }
         Cmd::Status => {
@@ -2434,10 +2451,27 @@ fn print_retro(r: &shalt_core::board::SprintRetro) {
     }
 }
 
-fn cmd_play(root: &Path, max_steps: usize, yolo: bool) -> Result<i32, i32> {
-    if !root.join("shalt.toml").exists() && !root.join("spec").exists() {
-        eprintln!("no shalt workspace at {}", root.display());
-        return Ok(1);
+fn cmd_play(cli: &Cli, root: &Path, max_steps: usize, yolo: bool) -> Result<i32, i32> {
+    if !root.join("shalt.toml").exists() {
+        let stack = shalt_core::config::detect_stack(root);
+        let name = root
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "project".into());
+        shalt_core::config::ensure_workspace(root, stack, &name).map_err(|e| {
+            eprintln!("{e}");
+            1
+        })?;
+        println!("wrapped existing repo at {} ({stack})", root.display());
+    }
+    if cli.backend != "fixture" {
+        std::env::set_var("SHALT_PLAY_BACKEND", &cli.backend);
+    }
+    if let Some(m) = cli.model.as_deref().filter(|s| !s.is_empty()) {
+        std::env::set_var("SHALT_PLAY_MODEL", m);
+    }
+    if let Some(u) = cli.base_url.as_deref().filter(|s| !s.is_empty()) {
+        std::env::set_var("SHALT_PLAY_BASE_URL", u);
     }
     let pref = Org::ensure_registered(root).map_err(|e| {
         eprintln!("{e}");

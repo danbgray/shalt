@@ -71,6 +71,28 @@ Opens GitHub via the Space host. Stores `~/.shalt/credentials.toml`. The token i
 ### `shalt onboard PATH_OR_URL [-p NOTE] [--dir DIR]`
 Wrap an existing codebase. `PATH` is a directory, or a GitHub URL (`github.com/org/repo`, HTTPS, or `git@github.com:…`). A URL is cloned with local `git` (your SSH keys), then wrapped. Agents keep using this CLI; they do not log into the website.
 
+Existing repos keep their own `src/`. Shalt writes `shalt.toml`, `spec/`, `contract/`, and `.shalt/` when missing. It does not inject the greenfield `src/store.js` / recipe World. Stack detection prefers JavaScript when `package.json` and `src/*.js` exist, even if `Cargo.toml` is also present. Override with `shalt.toml` `[project] stack`.
+
+Play on a tree that has no `shalt.toml` wraps it first (`ensure_workspace`). Pass the same `--backend`, `--model`, and `--base-url` you want the jobs to use:
+
+```bash
+export OPENAI_API_KEY=ollama
+shalt --root /path/to/existing-repo \
+  --backend openai \
+  --base-url http://127.0.0.1:11434/v1 \
+  --model=qwen4-128k:latest \
+  onboard . --prompt "Characterize the behaviour in this slice."
+shalt --root /path/to/existing-repo approve --yes --by you
+shalt --root /path/to/existing-repo \
+  --backend openai \
+  --base-url http://127.0.0.1:11434/v1 \
+  --model=qwen4-128k:latest \
+  play --max-steps 40
+shalt --root /path/to/existing-repo verify
+```
+
+`verify` fails when scenarios are not backed by real step code, or when `src/` was never built. `play` exits nonzero unless every scenario is green.
+
 ### `shalt init [--stack NAME] [--name N]`
 Scaffolds the workspace: `spec/`, `contract/`, the configured steps and src zones, `.shalt/`,
 an empty ledger, and `shalt.toml` from the chosen stack preset. **Rust and JavaScript are
@@ -235,7 +257,8 @@ scenario's state underneath.
 ### `shalt verify`
 The standing integrity audit. Reports: unstamped scenarios, duplicate or reused ids, orphans,
 scenarios changed or added since approval, approved scenarios now missing, an absent spec lock, a
-lock predating content hashing, and weak oracles from the last mutation run.
+lock predating content hashing, weak oracles from the last mutation run, scenarios that are not
+backed by real (non-stub) step code, and a `src/` zone that was never built.
 
 ### `shalt mutate [--engine E] [--budget N] [--seed S] [--verbose]`
 Mutation-tests the oracle. `--engine auto|python|text`, `--budget` default 30, `--seed` default 0
@@ -246,7 +269,7 @@ for reproducibility, `--verbose` shows each mutant as it runs and the weakest or
 | code | meaning |
 |---|---|
 | `0` | success; for `verify` and `mutate`, nothing wrong found |
-| `1` | a problem was found: unapproved spec, integrity problems, weak oracles, no user stories |
+| `1` | a problem was found: unapproved spec, integrity problems, weak oracles, no user stories, unbound scenarios, unbuilt `src/`, or Play that did not uphold the spec |
 | `2` | an integrity violation rejected a turn, or a bad argument |
 | `3` | the test harness itself could not run |
 | `4` | the spec does not parse — the offending file is named |

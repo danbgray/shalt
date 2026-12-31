@@ -4,10 +4,10 @@ use crate::bindings::{step_has_table, step_kw_and_phrase};
 use crate::spec::Feature;
 
 pub const CANNED_JS: &str = "\
-Example (import src, assert, keep the signature):\n\
-import { createRecipe } from '../src/recipes.js';\n\
-When('I create a recipe titled {string}', function (title) {\n\
-  this.lastRecipe = createRecipe(this.currentUser, title);\n\
+Example (import only names from contract/interface.md, assert, keep the signature):\n\
+When('the actor does {string}', function (value) {\n\
+  this.last = value;\n\
+  assert.equal(this.last, value);\n\
 });\n";
 
 pub const CHEAT_SHEET: &str = "function (not arrow)";
@@ -30,7 +30,8 @@ pub fn stepwright_system(model: &str, stack: &str) -> String {
     let _ = model;
     format!(
         "You are the STEPWRIGHT. Fill pending bodies for ONE scenario in the brief. \
-Import from src/. Assert. Do not return pending. Do not change signatures. Do not add files. \
+Import only names declared in contract/interface.md. Assert. Do not return pending. \
+Do not change signatures. Do not add files. Do not invent src/store.js or other scaffold paths. \
 Stack: {stack}. done() is refused while those bodies are still pending."
     )
 }
@@ -41,7 +42,7 @@ pub fn stepwright_user(b: &StepBrief) -> String {
             "Fill this ONE scenario in `{}` (journey `{}`). Other pending bodies can wait.",
             b.file_rel, b.journey
         ),
-        "Do not change signatures. Do not add files. Import from src/. Assert.".into(),
+        "Do not change signatures. Do not add files. Import only the surface in contract/interface.md. Assert.".into(),
         String::new(),
         CANNED_JS.trim_end().into(),
         String::new(),

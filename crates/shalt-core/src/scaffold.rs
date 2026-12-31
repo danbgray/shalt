@@ -377,10 +377,11 @@ pub fn write_js_world_if_missing(root: &Path) -> Result<Option<PathBuf>, String>
     }
     let path = root.join(&cfg.steps).join("world.js");
     if path.exists() {
-        let prev = std::fs::read_to_string(&path).unwrap_or_default();
-        if prev.contains("createServer") {
-            return Ok(None);
-        }
+        // Never overwrite a World the repo already has.
+        return Ok(None);
+    }
+    if crate::config::existing_product(root) {
+        return Ok(None);
     }
     std::fs::create_dir_all(root.join(&cfg.steps)).map_err(|e| e.to_string())?;
     std::fs::write(&path, JS_WORLD).map_err(|e| e.to_string())?;
@@ -398,6 +399,9 @@ fn server_is_stub(body: &str) -> bool {
 pub fn fill_js_server(root: &Path, complete: bool) -> Result<bool, String> {
     let cfg = Config::load(root).unwrap_or_default();
     if cfg.stack != "javascript" && !root.join("package.json").is_file() {
+        return Ok(false);
+    }
+    if crate::config::existing_product(root) {
         return Ok(false);
     }
     let dir = root.join("src");
@@ -880,6 +884,9 @@ fn ensure_js_world_resets(root: &Path) {
     if s.contains("resetStore") {
         return;
     }
+    if crate::config::existing_product(root) {
+        return;
+    }
     let hook = "\nimport { Before } from '@cucumber/cucumber';\nimport { resetStore } from '../src/store.js';\nBefore(function () { resetStore(); });\n";
     let _ = std::fs::write(&path, s + hook);
 }
@@ -1335,6 +1342,9 @@ pub fn fill_js_store_stubs(root: &Path, names: &BTreeSet<String>) -> Result<bool
     if cfg.stack != "javascript" && !root.join("package.json").is_file() {
         return Ok(false);
     }
+    if crate::config::existing_product(root) {
+        return Ok(false);
+    }
     if names.is_empty() {
         return Ok(false);
     }
@@ -1368,6 +1378,9 @@ pub fn fill_js_store_stubs(root: &Path, names: &BTreeSet<String>) -> Result<bool
 pub fn fill_js_store_if_stub(root: &Path) -> Result<bool, String> {
     let cfg = Config::load(root).unwrap_or_default();
     if cfg.stack != "javascript" && !root.join("package.json").is_file() {
+        return Ok(false);
+    }
+    if crate::config::existing_product(root) {
         return Ok(false);
     }
     let dir = root.join("src");
