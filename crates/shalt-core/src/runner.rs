@@ -208,6 +208,26 @@ pub fn run_suite_with(root: &Path, cfg: &Config, extra: &[String]) -> SuiteRun {
         c
     };
     cmd.current_dir(root);
+    if javascript {
+        let steps_name = cfg.steps.to_ascii_lowercase();
+        if steps_name.ends_with(".ts") || steps_name.ends_with(".tsx") {
+            let prev = std::env::var("NODE_OPTIONS").unwrap_or_default();
+            if !prev.contains("experimental-strip-types") {
+                let next = if prev.trim().is_empty() {
+                    "--experimental-strip-types".to_string()
+                } else {
+                    format!("{prev} --experimental-strip-types")
+                };
+                cmd.env("NODE_OPTIONS", next);
+            }
+        }
+    }
+    if cfg.stack == "rust" || cfg.command.contains("cargo test") {
+        cmd.env("SHALT_SPEC", root.join("spec"));
+        if !cfg.env.contains_key("SHALT_REPORT") {
+            cmd.env("SHALT_REPORT", root.join(&cfg.report));
+        }
+    }
     let mut pythonpath = vec![
         root.display().to_string(),
         root.join(&cfg.src).display().to_string(),

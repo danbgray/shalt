@@ -20,7 +20,7 @@ const COMMANDS: &[&str] = &[
     "init", "author", "approve", "steps", "build", "run", "status", "verify", "tree", "spec",
     "stories", "onboard", "org", "board", "job", "ui", "diagrams", "dashboard", "mutate", "do",
     "play", "loop", "sprint", "models", "plan", "stack", "stop", "design", "journal", "login",
-    "logout", "whoami", "connect", "help",
+    "logout", "whoami", "connect", "help", "start", "check",
 ];
 
 fn parse_existing_dir(s: &str) -> Result<PathBuf, String> {
@@ -113,6 +113,10 @@ enum Cmd {
     },
     Status,
     Verify,
+    /// Snapshot the working tree. Hermes mode: no model calls.
+    Start,
+    /// Diff the tree against `shalt start` and fail on out-of-zone writes.
+    Check,
     Tree,
     Stories,
     /// Wrap an existing repo in shalt. Path or a GitHub URL (`github.com/org/repo`).
@@ -364,6 +368,13 @@ enum SpecCmd {
     Delete { file: String, line: usize },
     /// Stamp a rid if needed and put the scenario at the front of the board.
     Promote { file: String, line: usize },
+    /// Write a deterministic Gherkin template and contract. No model call.
+    Request {
+        #[arg(trailing_var_arg = true, required = true)]
+        text: Vec<String>,
+    },
+    /// Validate spec/*.feature without calling a model.
+    Validate,
 }
 
 #[derive(Subcommand)]
@@ -1028,7 +1039,47 @@ fn run(cli: Cli) -> Result<i32, i32> {
             print_report(&cli, &led, &features, &picks, None, None);
             Ok(0)
         }
+        Cmd::Start => match shalt_core::hermes::start(&root) {
+            Ok(r) => {
+                r.print_json();
+                Ok(0)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                Ok(1)
+            }
+        },
+        Cmd::Check => match shalt_core::hermes::check(&root) {
+            Ok(r) => {
+                r.print_json();
+                if r.ok {
+                    Ok(0)
+                } else {
+                    Ok(1)
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                Ok(1)
+            }
+        },
         Cmd::Verify => {
+            if cli.formatter == "json" {
+                return match shalt_core::hermes::verify(&root) {
+                    Ok(r) => {
+                        r.print_json();
+                        if r.ok {
+                            Ok(0)
+                        } else {
+                            Ok(1)
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        Ok(1)
+                    }
+                };
+            }
             let (led, features) = sync(&root)?;
             let mut problems = audit_in(Some(&root), &led, &features);
             let board = Board::load(&root.join(".shalt/board.json"));
@@ -1544,6 +1595,28 @@ fn run(cli: Cli) -> Result<i32, i32> {
                             eprintln!("{e}");
                             Ok(1)
                         }
+                    }
+                }
+                SpecCmd::Request { text } => {
+                    let request = text.join(" ");
+                    match shalt_core::hermes::write_spec_template(&root, &request) {
+                        Ok(r) => {
+                            r.print_json();
+                            Ok(0)
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            Ok(1)
+                        }
+                    }
+                }
+                SpecCmd::Validate => {
+                    let r = shalt_core::hermes::validate_spec(&root);
+                    r.print_json();
+                    if r.ok {
+                        Ok(0)
+                    } else {
+                        Ok(1)
                     }
                 }
                 SpecCmd::Promote { file, line } => {
