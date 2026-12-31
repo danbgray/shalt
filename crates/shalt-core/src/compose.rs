@@ -361,6 +361,7 @@ pub fn execute_design(job_id: &str) -> Result<String, String> {
                         job_id,
                         "old model call dropped — Play continues on the new one",
                     );
+                    q.set_status(job_id, JobStatus::Interrupted);
                     let _ = q.save();
                     return Err(stopped);
                 }
@@ -602,7 +603,7 @@ pub fn onboard_project(
     prompt: &str,
     backend: &str,
     model: &str,
-) -> Result<(ProjectRef, Job), String> {
+) -> Result<ProjectRef, String> {
     let path = path
         .canonicalize()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -627,21 +628,11 @@ pub fn onboard_project(
             .ok_or_else(|| format!("{name} is already in the org"))?,
     };
     org.save().map_err(|e| e.to_string())?;
-    let note = if prompt.trim().is_empty() {
-        "Characterize the existing system. Cover the main user-facing behaviours.".into()
-    } else {
-        prompt.trim().to_string()
-    };
-    crate::talk::seed_plan(&path, &note);
-    let backend = resolve_backend(backend)?;
-    let mut q = JobQueue::load();
-    let job = q.enqueue_full(JobKind::Author, &project.id, &note, &backend, model);
-    if let Some(j) = q.jobs.iter_mut().find(|j| j.id == job.id) {
-        j.onboard = true;
+    if !prompt.trim().is_empty() {
+        crate::talk::seed_plan(&path, prompt.trim());
     }
-    let job = q.jobs.iter().find(|j| j.id == job.id).cloned().unwrap();
-    q.save().map_err(|e| e.to_string())?;
-    Ok((project, job))
+    let _ = (backend, model);
+    Ok(project)
 }
 
 /// Shared LLM controls so pause/play and ask work for author, stepwright, and implementer.
@@ -694,7 +685,9 @@ pub fn backend_for_job(job: &Job) -> Result<OpenAICompatBackend, String> {
             }
         }
     }
-    if job.backend.is_empty() || job.model.is_empty() {
+    // CLI / Play override wins. Rebind the queued job so the worker gate
+    // does not treat the override as a mid-run model switch.
+    if job.backend != backend.name || job.model != backend.model {
         let mut q = JobQueue::load();
         q.set_agent(&job.id, &backend.name, &backend.model);
         let _ = q.save();
@@ -716,8 +709,8 @@ pub fn backend_for_job(job: &Job) -> Result<OpenAICompatBackend, String> {
     }));
     let mut last_prompt = job.prompt.clone();
     let jid_gate = jid.clone();
-    let worker_backend = job.backend.clone();
-    let worker_model = job.model.clone();
+    let worker_backend = backend.name.clone();
+    let worker_model = backend.model.clone();
     backend.on_gate = Some(Box::new(move || {
         loop {
             let q = JobQueue::load();
@@ -1280,6 +1273,7 @@ pub fn execute_author(job_id: &str) -> Result<String, String> {
                         job_id,
                         "old model call dropped — Play continues on the new one",
                     );
+                    q.set_status(job_id, JobStatus::Interrupted);
                     let _ = q.save();
                     return Err(stopped);
                 }

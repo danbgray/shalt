@@ -221,6 +221,12 @@ fn stage_zone(root: &Path, stage: &Path, zone: &str) -> std::io::Result<()> {
         fs::copy(&src, stage.join(zone))?;
         return Ok(());
     }
+    if zone_is_file(root, zone) {
+        if let Some(parent) = stage.join(zone).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        return Ok(());
+    }
     fs::create_dir_all(stage.join(zone))?;
     if !src.exists() {
         return Ok(());
@@ -290,6 +296,21 @@ fn stage_offences(stage: &Path, role: &str, cfg: &Config) -> HashMap<String, Vec
     offences
 }
 
+fn zone_is_file(root: &Path, zone: &str) -> bool {
+    let p = root.join(zone);
+    if p.is_file() {
+        return true;
+    }
+    if p.is_dir() {
+        return false;
+    }
+    Path::new(zone)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|ext| !ext.is_empty())
+        .unwrap_or(false)
+}
+
 fn zone_files(root: &Path, zone: &str) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     if zone.contains('*') {
@@ -331,7 +352,7 @@ fn mirror_back(stage: &Path, root: &Path, zones: &[&str]) -> std::io::Result<(Ve
     let mut wrote = Vec::new();
     let mut removed = Vec::new();
     for z in zones {
-        if !z.contains('*') {
+        if !z.contains('*') && !zone_is_file(root, z) {
             fs::create_dir_all(root.join(z))?;
         }
         let staged = zone_files(stage, z);

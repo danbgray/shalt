@@ -55,6 +55,12 @@ pub fn ux_needed(root: &Path, jobs: &[Job], project_id: &str) -> bool {
     if !has_final_look(root) {
         return false;
     }
+    let led = crate::ledger::Ledger::load(&root.join(".shalt/ledger.json")).unwrap_or_default();
+    let features = crate::spec::load_specs(&root.join("spec"), false).unwrap_or_default();
+    let films = mockups::films(root, &features, &led);
+    if !films.is_empty() && films.iter().all(|f| f.kind == "none") {
+        return false;
+    }
     let st = load_state(root);
     let hash = look_hash(root);
     if st.pass && st.look_hash == hash {

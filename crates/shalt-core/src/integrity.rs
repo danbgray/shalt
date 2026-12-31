@@ -275,11 +275,17 @@ impl GuardedTurn {
         let zone_refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
         let after = snapshot(&self.root, &zone_refs);
         let d = diff_snap(&self.before, &after);
+        let allowed = cfg.write_zones_for(&self.role);
         let mut offences: HashMap<String, Vec<String>> = HashMap::new();
         for z in &self.protected {
             if let Some(ch) = d.get(z) {
-                if !ch.is_empty() {
-                    offences.insert(z.clone(), ch.clone());
+                let blocked: Vec<String> = ch
+                    .iter()
+                    .filter(|p| !allowed.iter().any(|a| crate::config::path_in_zone(p, a)))
+                    .cloned()
+                    .collect();
+                if !blocked.is_empty() {
+                    offences.insert(z.clone(), blocked);
                 }
             }
         }
