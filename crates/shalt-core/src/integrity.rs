@@ -144,21 +144,50 @@ pub fn snapshot(root: &Path, zones: &[&str]) -> Snap {
     let mut snap = Snap::new();
     for z in zones {
         let mut files = HashMap::new();
-        for (p, is_link) in iter_files(&root.join(z)) {
-            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-            let val = if is_link {
-                format!(
-                    "symlink:{}",
-                    fs::read_link(&p).map(|t| t.display().to_string()).unwrap_or_default()
-                )
+        if z.contains('*') {
+            for (p, is_link) in iter_files(root) {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !crate::config::path_in_zone(&rel, z) {
+                    continue;
+                }
+                let val = file_snap_val(&p, is_link);
+                files.insert(rel, val);
+            }
+        } else {
+            let target = root.join(z);
+            if target.is_file() {
+                files.insert((*z).to_string(), file_snap_val(&target, false));
             } else {
-                file_hash(&p).unwrap_or_default()
-            };
-            files.insert(rel, val);
+                for (p, is_link) in iter_files(&target) {
+                    let rel = p
+                        .strip_prefix(root)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    files.insert(rel, file_snap_val(&p, is_link));
+                }
+            }
         }
         snap.insert((*z).to_string(), files);
     }
     snap
+}
+
+fn file_snap_val(p: &Path, is_link: bool) -> String {
+    if is_link {
+        format!(
+            "symlink:{}",
+            fs::read_link(p)
+                .map(|t| t.display().to_string())
+                .unwrap_or_default()
+        )
+    } else {
+        file_hash(p).unwrap_or_default()
+    }
 }
 
 pub fn diff_snap(before: &Snap, after: &Snap) -> HashMap<String, Vec<String>> {
@@ -196,10 +225,8 @@ pub struct GuardedTurn {
 impl GuardedTurn {
     pub fn enter(root: &Path, role: &str, backup_dir: &Path) -> std::io::Result<Self> {
         let cfg = Config::load(root).unwrap_or_default();
-        let allowed = write_zones(role, &cfg.steps, &cfg.src);
-        let mut all: Vec<String> = ALL_ZONES.iter().map(|s| (*s).to_string()).collect();
-        all.push(cfg.steps.clone());
-        all.push(cfg.src.clone());
+        let allowed = cfg.write_zones_for(role);
+        let mut all = cfg.all_zone_roots();
         all.sort();
         all.dedup();
         let protected: Vec<String> = all
@@ -242,9 +269,7 @@ impl GuardedTurn {
 
     pub fn commit(mut self) -> Result<(), IntegrityViolation> {
         let cfg = Config::load(&self.root).unwrap_or_default();
-        let mut all: Vec<String> = ALL_ZONES.iter().map(|s| (*s).to_string()).collect();
-        all.push(cfg.steps.clone());
-        all.push(cfg.src.clone());
+        let mut all = cfg.all_zone_roots();
         all.sort();
         all.dedup();
         let zone_refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
@@ -394,9 +419,23 @@ pub fn audit_in(root: Option<&Path>, ledger: &Ledger, features: &[Feature]) -> V
         problems.extend(unbound_or_stub_scenarios(root, features, &defs));
         if crate::config::src_unbuilt(root) {
             problems.push(
-                "nothing was built: src/ is missing or still a Shalt stub — Play produced no product"
+                "nothing was built: product roots are missing or still a Shalt stub — Play produced no product"
                     .into(),
             );
+        }
+        if crate::config::product_unchanged_since_play(root) == Some(true) {
+            let unfinished = ledger
+                .entries
+                .values()
+                .filter(|e| {
+                    e.status != crate::ledger::GREEN && e.status != crate::ledger::ORPHAN
+                })
+                .count();
+            if unfinished > 0 {
+                problems.push(
+                    "no product change since Play started, and scenarios are not upheld".into(),
+                );
+            }
         }
     }
     for (file, name) in duplicate_rids(features) {

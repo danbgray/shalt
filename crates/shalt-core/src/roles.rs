@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::integrity::{
-    diff_snap, iter_files, read_zones, snapshot, write_zones, GuardedTurn, IntegrityViolation,
+    diff_snap, iter_files, snapshot, GuardedTurn, IntegrityViolation,
 };
 use crate::spec::{load_specs, strip_holdouts};
 use crate::Backend;
@@ -91,19 +91,26 @@ pub fn focused_stepwright_rels(root: &Path, focus: &str) -> Vec<String> {
         }
     }
     if cfg.stack == "javascript" {
-        let world = format!("{}/world.js", cfg.steps.trim_end_matches('/'));
-        if root.join(&world).is_file() {
-            out.push(world);
-        }
-        let steps = format!(
-            "{}/{focus}.steps.js",
-            cfg.steps.trim_end_matches('/')
-        );
-        if root.join(&steps).is_file() {
-            out.push(steps);
+        for steps_root in &cfg.steps_roots {
+            let world = format!("{}/world.js", steps_root.trim_end_matches('/'));
+            if root.join(&world).is_file() {
+                out.push(world);
+            }
+            let steps = format!("{}/{focus}.steps.js", steps_root.trim_end_matches('/'));
+            if root.join(&steps).is_file() {
+                out.push(steps);
+            }
         }
     } else {
-        if root.join("tests/shalt.rs").is_file() {
+        for steps_root in &cfg.steps_roots {
+            let harness = format!("{}/shalt.rs", steps_root.trim_end_matches('/'));
+            if root.join(&harness).is_file() {
+                out.push(harness);
+            }
+        }
+        if root.join("tests/shalt.rs").is_file()
+            && !out.iter().any(|p| p == "tests/shalt.rs")
+        {
             out.push("tests/shalt.rs".into());
         }
     }
@@ -124,6 +131,7 @@ fn stage_for(
     fs::create_dir_all(stage)?;
     copy_meta(root, stage, "shalt.toml")?;
     copy_meta(root, stage, "Cargo.toml")?;
+    copy_meta(root, stage, "package.json")?;
     if role == "stepwright" && !focus_journey.trim().is_empty() {
         for rel in focused_stepwright_rels(root, focus_journey) {
             if rel == "shalt.toml" || rel == "Cargo.toml" {
@@ -155,8 +163,8 @@ fn stage_for(
         }
         return Ok(());
     }
-    let mut zones = read_zones(role, &cfg.steps, &cfg.src);
-    for z in write_zones(role, &cfg.steps, &cfg.src) {
+    let mut zones = cfg.read_zones_for(role);
+    for z in cfg.write_zones_for(role) {
         if !zones.contains(&z) {
             zones.push(z);
         }
@@ -164,26 +172,7 @@ fn stage_for(
     zones.sort();
     zones.dedup();
     for z in &zones {
-        let src = root.join(z);
-        fs::create_dir_all(stage.join(z))?;
-        if !src.exists() {
-            continue;
-        }
-        for (p, is_link) in iter_files(&src) {
-            if is_link {
-                continue;
-            }
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name.contains(".thumb.") || name.ends_with(".thumb.svg") || name == ".DS_Store" {
-                continue;
-            }
-            let rel = p.strip_prefix(&src).unwrap();
-            let tgt = stage.join(z).join(rel);
-            if let Some(parent) = tgt.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&p, &tgt)?;
-        }
+        stage_zone(root, stage, z)?;
     }
     if hide_holdouts {
         let spec = stage.join("spec");
@@ -202,18 +191,75 @@ fn stage_for(
     Ok(())
 }
 
+fn stage_zone(root: &Path, stage: &Path, zone: &str) -> std::io::Result<()> {
+    if zone.contains('*') {
+        for (p, is_link) in iter_files(root) {
+            if is_link {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !crate::config::path_in_zone(&rel, zone) {
+                continue;
+            }
+            let tgt = stage.join(&rel);
+            if let Some(parent) = tgt.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&p, &tgt)?;
+        }
+        return Ok(());
+    }
+    let src = root.join(zone);
+    if src.is_file() {
+        if let Some(parent) = stage.join(zone).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&src, stage.join(zone))?;
+        return Ok(());
+    }
+    fs::create_dir_all(stage.join(zone))?;
+    if !src.exists() {
+        return Ok(());
+    }
+    for (p, is_link) in iter_files(&src) {
+        if is_link {
+            continue;
+        }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name.contains(".thumb.") || name.ends_with(".thumb.svg") || name == ".DS_Store" {
+            continue;
+        }
+        let rel = p.strip_prefix(&src).unwrap();
+        let tgt = stage.join(zone).join(rel);
+        if let Some(parent) = tgt.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&p, &tgt)?;
+    }
+    Ok(())
+}
+
 fn stage_offences(stage: &Path, role: &str, cfg: &Config) -> HashMap<String, Vec<String>> {
-    let allowed = write_zones(role, &cfg.steps, &cfg.src);
-    let readable = read_zones(role, &cfg.steps, &cfg.src);
+    let allowed = cfg.write_zones_for(role);
+    let readable = cfg.read_zones_for(role);
     let mut offences: HashMap<String, Vec<String>> = HashMap::new();
     for (p, is_link) in iter_files(stage) {
-        let rel = p.strip_prefix(stage).unwrap();
-        let top = rel
+        let rel_path = p.strip_prefix(stage).unwrap();
+        let rel = rel_path.to_string_lossy().replace('\\', "/");
+        let top = rel_path
             .components()
             .next()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .unwrap_or_else(|| "<stage root>".into());
-        if top == "shalt.toml" || top == "Cargo.toml" || top == "package.json" {
+        if rel == "shalt.toml" || rel == "Cargo.toml" {
+            continue;
+        }
+        // package.json is readable metadata, not a write zone.
+        if rel == "package.json" {
             continue;
         }
         // `.shalt/` is harness state. Focused stepwright stages fill-target.json
@@ -228,61 +274,85 @@ fn stage_offences(stage: &Path, role: &str, cfg: &Config) -> HashMap<String, Vec
             offences
                 .entry("symlink".into())
                 .or_default()
-                .push(format!("{} -> {target}", rel.display()));
+                .push(format!("{rel} -> {target}"));
             continue;
         }
-        if allowed.iter().any(|z| z == &top) || readable.iter().any(|z| z == &top) {
+        if crate::config::path_in_any_zone(&rel, &allowed)
+            || crate::config::path_in_any_zone(&rel, &readable)
+        {
             continue;
         }
-        offences.entry(top).or_default().push(rel.display().to_string());
+        offences
+            .entry(top)
+            .or_default()
+            .push(rel);
     }
     offences
+}
+
+fn zone_files(root: &Path, zone: &str) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    if zone.contains('*') {
+        for (p, is_link) in iter_files(root) {
+            if is_link {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if crate::config::path_in_zone(&rel, zone) {
+                out.insert(rel, p);
+            }
+        }
+        return out;
+    }
+    let dir = root.join(zone);
+    if dir.is_file() {
+        out.insert(zone.to_string(), dir);
+        return out;
+    }
+    for (p, is_link) in iter_files(&dir) {
+        if is_link {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.insert(rel, p);
+    }
+    out
 }
 
 fn mirror_back(stage: &Path, root: &Path, zones: &[&str]) -> std::io::Result<(Vec<String>, Vec<String>)> {
     let mut wrote = Vec::new();
     let mut removed = Vec::new();
     for z in zones {
-        let src = stage.join(z);
-        let dest = root.join(z);
-        fs::create_dir_all(&dest)?;
-        let staged: HashMap<String, PathBuf> = iter_files(&src)
-            .into_iter()
-            .filter(|(_, l)| !*l)
-            .map(|(p, _)| {
-                (
-                    p.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"),
-                    p,
-                )
-            })
-            .collect();
-        let present: HashMap<String, PathBuf> = iter_files(&dest)
-            .into_iter()
-            .filter(|(_, l)| !*l)
-            .map(|(p, _)| {
-                (
-                    p.strip_prefix(&dest).unwrap().to_string_lossy().replace('\\', "/"),
-                    p,
-                )
-            })
-            .collect();
+        if !z.contains('*') {
+            fs::create_dir_all(root.join(z))?;
+        }
+        let staged = zone_files(stage, z);
+        let present = zone_files(root, z);
         let mut staged_keys: Vec<_> = staged.keys().cloned().collect();
         staged_keys.sort();
         for rel in staged_keys {
             let p = &staged[&rel];
-            let tgt = dest.join(&rel);
+            let tgt = root.join(&rel);
             if let Some(parent) = tgt.parent() {
                 fs::create_dir_all(parent)?;
             }
             fs::copy(p, &tgt)?;
-            wrote.push(format!("{z}/{rel}"));
+            wrote.push(rel);
         }
         let mut present_keys: Vec<_> = present.keys().cloned().collect();
         present_keys.sort();
         for rel in present_keys {
             if !staged.contains_key(&rel) {
                 fs::remove_file(&present[&rel])?;
-                removed.push(format!("{z}/{rel}"));
+                removed.push(rel);
             }
         }
     }
@@ -292,12 +362,16 @@ fn mirror_back(stage: &Path, root: &Path, zones: &[&str]) -> std::io::Result<(Ve
 fn allowed_focused_writes(cfg: &Config, focus: &str) -> Vec<String> {
     let mut v = Vec::new();
     if cfg.stack == "javascript" {
-        v.push(format!(
-            "{}/{focus}.steps.js",
-            cfg.steps.trim_end_matches('/')
-        ));
+        for steps in &cfg.steps_roots {
+            v.push(format!("{}/{focus}.steps.js", steps.trim_end_matches('/')));
+        }
     } else {
-        v.push("tests/shalt.rs".into());
+        for steps in &cfg.steps_roots {
+            v.push(format!("{}/shalt.rs", steps.trim_end_matches('/')));
+        }
+        if v.is_empty() {
+            v.push("tests/shalt.rs".into());
+        }
     }
     v
 }
@@ -325,8 +399,8 @@ pub fn run_role_focused(
     let parent = tempfile::Builder::new().prefix("shalt-stage-").tempdir()?;
     let stage = parent.path().join(role);
     stage_for(&root, role, &stage, hide_holdouts, &cfg, focus_journey)?;
-    let writes = write_zones(role, &cfg.steps, &cfg.src);
-    let reads = read_zones(role, &cfg.steps, &cfg.src);
+    let writes = cfg.write_zones_for(role);
+    let reads = cfg.read_zones_for(role);
     let mut all = reads.clone();
     for z in &writes {
         if !all.contains(z) {
@@ -336,6 +410,7 @@ pub fn run_role_focused(
     let zone_refs: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
     let before = snapshot(&stage, &zone_refs);
     let shalt_before = snapshot(&stage, &[".shalt"]);
+    let pkg_before = std::fs::read(stage.join("package.json")).ok();
     let backup = tempfile::Builder::new().prefix("shalt-backup-").tempdir()?;
     let guard = GuardedTurn::enter(&root, role, backup.path())?;
     let transcript = backend.run(role, prompt, &stage).map_err(RoleError::Other)?;
@@ -358,12 +433,22 @@ pub fn run_role_focused(
             if let Some(ch) = d.get(z) {
                 for rel in ch {
                     let norm = rel.replace('\\', "/");
-                    if !allow.iter().any(|a| a == &norm) {
+                    let allowed_focus = allow.iter().any(|a| {
+                        a == &norm || norm.ends_with(&format!("/{a}")) || norm == *a
+                    });
+                    if !allowed_focus {
                         offences.entry("focus".into()).or_default().push(norm);
                     }
                 }
             }
         }
+    }
+    let pkg_after = std::fs::read(stage.join("package.json")).ok();
+    if pkg_before != pkg_after {
+        offences
+            .entry("package.json".into())
+            .or_default()
+            .push("package.json".into());
     }
     let shalt_after = snapshot(&stage, &[".shalt"]);
     let shalt_diff = diff_snap(&shalt_before, &shalt_after);

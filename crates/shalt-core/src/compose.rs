@@ -615,6 +615,7 @@ pub fn onboard_project(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "project".into());
     ensure_workspace(&path, stack, &name)?;
+    let _ = crate::config::infer_zone_roots(&path, prompt);
     let mut org = Org::load();
     let project = match org.add(&path) {
         Ok(p) => p,
@@ -1408,7 +1409,8 @@ pub fn chat_on_job_with(
         ));
     }
     let model_ref = if mdl.is_empty() { None } else { Some(mdl.as_str()) };
-    let mut b = OpenAICompatBackend::from_preset(&agent, model_ref, None)?;
+    let (_, _, cli_base) = play_cli_override();
+    let mut b = OpenAICompatBackend::from_preset(&agent, model_ref, cli_base.as_deref())?;
     let reply = b.complete(&system, &history)?;
     let mut q = JobQueue::load();
     q.append_chat_from(id, "assistant", &reply, &agent, &mdl);

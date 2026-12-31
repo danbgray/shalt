@@ -32,7 +32,7 @@ fn parse_existing_dir(s: &str) -> Result<PathBuf, String> {
 }
 const VALUE_FLAGS: &[&str] = &[
     "--root", "--backend", "--fixtures", "--base-url", "--port", "--color", "--by", "--tags",
-    "--format",
+    "--format", "--prompt", "-p",
 ];
 
 #[derive(Parser)]
@@ -105,8 +105,8 @@ enum Cmd {
         /// Clone destination when SOURCE is a GitHub URL (default: ./<repo>)
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Optional note for the author
-        #[arg(short, long, default_value = "")]
+        /// Optional note for the author. Taken literally, including values that start with `-`.
+        #[arg(short, long, default_value = "", allow_hyphen_values = true)]
         prompt: String,
     },
     /// Sign in to shalt.dev with GitHub (browser).
@@ -614,7 +614,20 @@ fn main() {
     std::process::exit(code);
 }
 
+fn apply_cli_model_env(cli: &Cli) {
+    if cli.backend != "fixture" {
+        std::env::set_var("SHALT_PLAY_BACKEND", &cli.backend);
+    }
+    if let Some(m) = cli.model.as_deref().filter(|s| !s.is_empty()) {
+        std::env::set_var("SHALT_PLAY_MODEL", m);
+    }
+    if let Some(u) = cli.base_url.as_deref().filter(|s| !s.is_empty()) {
+        std::env::set_var("SHALT_PLAY_BASE_URL", u);
+    }
+}
+
 fn run(cli: Cli) -> Result<i32, i32> {
+    apply_cli_model_env(&cli);
     let root = cli.root.canonicalize().unwrap_or_else(|_| cli.root.clone());
     match &cli.cmd {
         Cmd::Init { stack, name } => {
@@ -787,6 +800,14 @@ fn run(cli: Cli) -> Result<i32, i32> {
             });
             led.save(&ledger_path(&root)).ok();
             println!("approved by {by}; {} new scenario id(s) stamped into the spec.", minted.len());
+            if cli.yes {
+                if let Ok(pref) = Org::ensure_registered(&root) {
+                    let mut org = Org::load();
+                    org.set_yolo(&pref.id, true);
+                    let _ = org.save();
+                    println!("headless: approve --yes enables non-interactive Play (yolo)");
+                }
+            }
             Ok(0)
         }
         Cmd::Steps => {
@@ -2451,7 +2472,7 @@ fn print_retro(r: &shalt_core::board::SprintRetro) {
     }
 }
 
-fn cmd_play(cli: &Cli, root: &Path, max_steps: usize, yolo: bool) -> Result<i32, i32> {
+fn cmd_play(_cli: &Cli, root: &Path, max_steps: usize, yolo: bool) -> Result<i32, i32> {
     if !root.join("shalt.toml").exists() {
         let stack = shalt_core::config::detect_stack(root);
         let name = root
@@ -2463,15 +2484,6 @@ fn cmd_play(cli: &Cli, root: &Path, max_steps: usize, yolo: bool) -> Result<i32,
             1
         })?;
         println!("wrapped existing repo at {} ({stack})", root.display());
-    }
-    if cli.backend != "fixture" {
-        std::env::set_var("SHALT_PLAY_BACKEND", &cli.backend);
-    }
-    if let Some(m) = cli.model.as_deref().filter(|s| !s.is_empty()) {
-        std::env::set_var("SHALT_PLAY_MODEL", m);
-    }
-    if let Some(u) = cli.base_url.as_deref().filter(|s| !s.is_empty()) {
-        std::env::set_var("SHALT_PLAY_BASE_URL", u);
     }
     let pref = Org::ensure_registered(root).map_err(|e| {
         eprintln!("{e}");
@@ -2493,6 +2505,13 @@ fn cmd_play(cli: &Cli, root: &Path, max_steps: usize, yolo: bool) -> Result<i32,
                 String::new()
             }
         );
+    }
+    let yolo_on = yolo || Org::yolo(&pref.id);
+    if !yolo_on && !std::io::stdin().is_terminal() {
+        eprintln!(
+            "play needs a TTY for ask_human, or non-interactive mode: pass --yolo, or run `shalt approve --yes` first"
+        );
+        return Ok(1);
     }
     println!("PLAY project={} path={}", pref.id, pref.path);
     cmd_play_id(&pref.id, max_steps)
@@ -2599,6 +2618,13 @@ fn cmd_specify(cli: &Cli, root: &Path, sentence: &str) -> Result<i32, i32> {
         "scenario_hashes": hashes,
     });
     led.save(&ledger_path(root)).ok();
+    if cli.yes {
+        if let Ok(pref) = Org::ensure_registered(root) {
+            let mut org = Org::load();
+            org.set_yolo(&pref.id, true);
+            let _ = org.save();
+        }
+    }
     println!("writing tests…");
     let mut b = live_backend(cli)?;
     match run_role(

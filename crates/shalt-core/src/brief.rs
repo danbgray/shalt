@@ -137,23 +137,29 @@ fn extract_js_fn(src: &str, kw: &str, pattern: &str) -> Option<String> {
 
 /// `export function name` in top-level `src/*.js`. Used when the contract markdown is not a surface.
 pub fn src_export_names(root: &std::path::Path) -> Vec<String> {
-    let dir = root.join("src");
-    let Ok(rd) = std::fs::read_dir(&dir) else {
-        return Vec::new();
+    let cfg = crate::config::Config::load(root).unwrap_or_default();
+    let roots = if cfg.src_roots.is_empty() {
+        vec![cfg.src.clone()]
+    } else {
+        cfg.src_roots.clone()
     };
     let re = regex::Regex::new(r"export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)")
         .expect("export fn");
     let mut names = Vec::new();
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("js") {
-            continue;
-        }
-        let Ok(s) = std::fs::read_to_string(&p) else {
-            continue;
-        };
-        for cap in re.captures_iter(&s) {
-            names.push(cap[1].to_string());
+    for rel in roots {
+        for (p, is_link) in crate::integrity::iter_files(&root.join(&rel)) {
+            if is_link {
+                continue;
+            }
+            if p.extension().and_then(|s| s.to_str()) != Some("js") {
+                continue;
+            }
+            let Ok(s) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            for cap in re.captures_iter(&s) {
+                names.push(cap[1].to_string());
+            }
         }
     }
     names.sort();

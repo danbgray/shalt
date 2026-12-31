@@ -71,27 +71,56 @@ Opens GitHub via the Space host. Stores `~/.shalt/credentials.toml`. The token i
 ### `shalt onboard PATH_OR_URL [-p NOTE] [--dir DIR]`
 Wrap an existing codebase. `PATH` is a directory, or a GitHub URL (`github.com/org/repo`, HTTPS, or `git@github.com:…`). A URL is cloned with local `git` (your SSH keys), then wrapped. Agents keep using this CLI; they do not log into the website.
 
-Existing repos keep their own `src/`. Shalt writes `shalt.toml`, `spec/`, `contract/`, and `.shalt/` when missing. It does not inject the greenfield `src/store.js` / recipe World. Stack detection prefers JavaScript when `package.json` and `src/*.js` exist, even if `Cargo.toml` is also present. Override with `shalt.toml` `[project] stack`.
+Existing repos keep their own product trees. Shalt writes `shalt.toml`, `spec/`, `contract/`, and `.shalt/` when missing. It does not inject the greenfield `src/store.js` / recipe World. Stack detection walks nested `package.json`, `Cargo.toml`, and `src/` dirs, so a monorepo with no root `package.json` still detects JavaScript when `web/package.json` and `web/src` exist. Override with `shalt.toml` `[project] stack`.
 
-Play on a tree that has no `shalt.toml` wraps it first (`ensure_workspace`). Pass the same `--backend`, `--model`, and `--base-url` you want the jobs to use:
+Zones are path roots or globs, not only top-level `src/` and `steps/`:
+
+```toml
+[project]
+stack = "javascript"
+
+[zones]
+src = ["web/src", "rivlet/src"]
+steps = ["rivlet/tests"]
+
+[zones.implementer]
+write = ["web/src/shop/workday"]
+read = ["spec", "contract", "web/src/shop/workday", "mockups"]
+
+[zones.stepwright]
+write = ["rivlet/tests", "contract"]
+read = ["spec", "rivlet/tests", "contract"]
+```
+
+Onboard infers those roots from the layout (and from paths named in `--prompt`). The stepwright still cannot write implementation roots; the implementer still cannot write test roots. `package.json` is readable metadata; roles cannot edit it.
+
+`--prompt` / `-p` take the next value literally, including values that start with `-` (`--prompt="--foo"` or `--prompt --foo`).
+
+Every model subcommand honors `--backend`, `--base-url`, and `--model`, including `onboard`.
+
+Play on a tree that has no `shalt.toml` wraps it first (`ensure_workspace`). `approve --yes` turns on non-interactive Play (yolo). Without a TTY, Play fails fast unless yolo is on.
+
+Headless monorepo slice on local qwen through an OpenAI-compatible endpoint:
 
 ```bash
 export OPENAI_API_KEY=ollama
-shalt --root /path/to/existing-repo \
+# rivlet_mrp slice checkout; no root package.json or src/
+shalt --root . \
   --backend openai \
   --base-url http://127.0.0.1:11434/v1 \
   --model=qwen4-128k:latest \
-  onboard . --prompt "Characterize the behaviour in this slice."
-shalt --root /path/to/existing-repo approve --yes --by you
-shalt --root /path/to/existing-repo \
+  onboard . --prompt "Characterize web/src/shop/workday. Do not invent features."
+# confirm shalt.toml [zones] lists web/src and rivlet/tests (edit if the slice is narrower)
+shalt --root . approve --yes --by you
+shalt --root . \
   --backend openai \
   --base-url http://127.0.0.1:11434/v1 \
   --model=qwen4-128k:latest \
   play --max-steps 40
-shalt --root /path/to/existing-repo verify
+shalt --root . verify
 ```
 
-`verify` fails when scenarios are not backed by real step code, or when `src/` was never built. `play` exits nonzero unless every scenario is green.
+`verify` fails when scenarios are not backed by real step code, when product roots were never built, or when Play started and product/test trees did not change while scenarios are still not green. `play` exits nonzero unless every scenario is green.
 
 ### `shalt init [--stack NAME] [--name N]`
 Scaffolds the workspace: `spec/`, `contract/`, the configured steps and src zones, `.shalt/`,

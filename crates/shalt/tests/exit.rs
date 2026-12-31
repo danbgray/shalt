@@ -112,3 +112,92 @@ fn play_exits_nonzero_when_the_product_does_not_change() {
         String::from_utf8_lossy(&play.stderr)
     );
 }
+
+#[test]
+fn play_without_tty_fails_fast_unless_yolo_or_approve_yes() {
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    existing_js(t.path());
+    let play = shalt()
+        .env("SHALT_HOME", home.path())
+        .args(["--root", t.path().to_str().unwrap(), "play", "--max-steps", "1"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&play.stderr);
+    assert!(!play.status.success(), "{err}");
+    assert!(
+        err.contains("TTY") || err.contains("--yolo") || err.contains("approve --yes"),
+        "{err}"
+    );
+}
+
+#[test]
+fn onboard_prompt_takes_leading_dashes_literally() {
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    existing_js(t.path());
+    let out = shalt()
+        .env("SHALT_HOME", home.path())
+        .env("OPENAI_API_KEY", "ollama")
+        .args([
+            "--root",
+            t.path().to_str().unwrap(),
+            "--backend",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model=qwen4-128k:latest",
+            "onboard",
+            t.path().to_str().unwrap(),
+            "--prompt=--foo",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !text.contains("unexpected argument") && !text.contains("found argument '--foo'"),
+        "{text}"
+    );
+    assert!(
+        text.contains("onboarded") || text.contains("127.0.0.1:9") || text.contains("error") || !out.status.success(),
+        "{text}"
+    );
+}
+
+#[test]
+fn onboard_honors_base_url_instead_of_api_openai_com() {
+    let t = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    existing_js(t.path());
+    let out = shalt()
+        .env("SHALT_HOME", home.path())
+        .env("OPENAI_API_KEY", "ollama")
+        .args([
+            "--root",
+            t.path().to_str().unwrap(),
+            "--backend",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model=qwen4-128k:latest",
+            "onboard",
+            t.path().to_str().unwrap(),
+            "--prompt",
+            "characterize orders",
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !text.contains("api.openai.com"),
+        "onboard must not call api.openai.com when --base-url is set:\n{text}"
+    );
+}

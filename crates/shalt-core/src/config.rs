@@ -143,6 +143,14 @@ pub struct Config {
     pub report: String,
     pub src: String,
     pub steps: String,
+    /// All implementation roots. `src` is the first entry.
+    pub src_roots: Vec<String>,
+    /// All test/step roots. `steps` is the first entry.
+    pub steps_roots: Vec<String>,
+    /// Optional per-role write roots or globs from `[zones.<role>]`.
+    pub role_write: HashMap<String, Vec<String>>,
+    /// Optional per-role read roots or globs from `[zones.<role>]`.
+    pub role_read: HashMap<String, Vec<String>>,
     pub stack: String,
     pub name: String,
     pub timeout: u64,
@@ -160,6 +168,10 @@ impl Default for Config {
             report: p.report.into(),
             src: p.src.into(),
             steps: p.steps.into(),
+            src_roots: vec![p.src.into()],
+            steps_roots: vec![p.steps.into()],
+            role_write: HashMap::new(),
+            role_read: HashMap::new(),
             stack: DEFAULT_STACK.into(),
             name: String::new(),
             timeout: 900,
@@ -176,9 +188,92 @@ struct Raw {
     #[serde(default)]
     runner: RunnerRaw,
     #[serde(default)]
-    zones: HashMap<String, String>,
+    zones: Option<toml::Value>,
     #[serde(default)]
     ask: AskRaw,
+}
+
+#[derive(Deserialize, Default)]
+struct RoleZoneRaw {
+    #[serde(default)]
+    write: Option<StringOrList>,
+    #[serde(default)]
+    read: Option<StringOrList>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum StringOrList {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl StringOrList {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            StringOrList::One(s) => vec![s],
+            StringOrList::Many(v) => v,
+        }
+        .into_iter()
+        .map(|s| normalize_zone(&s))
+        .filter(|s| !s.is_empty())
+        .collect()
+    }
+}
+
+fn normalize_zone(s: &str) -> String {
+    s.trim().trim_start_matches("./").trim_end_matches('/').replace('\\', "/")
+}
+
+fn rewrite_zone_roots(root: &Path, cfg: &Config) -> Result<(), String> {
+    let path = root.join(CONFIG_NAME);
+    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let src = zone_toml_value(cfg.src_roots.clone());
+    let steps = zone_toml_value(cfg.steps_roots.clone());
+    if let Some(i) = text.find("[zones]") {
+        let rest = &text[i..];
+        let end = rest[7..]
+            .find("\n[")
+            .map(|n| i + 7 + n)
+            .unwrap_or(text.len());
+        let block = format!("[zones]\nsteps = {steps}\nsrc = {src}\n");
+        text.replace_range(i..end, &block);
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn zone_toml_value(roots: Vec<String>) -> String {
+    if roots.len() == 1 {
+        format!("\"{}\"", roots[0])
+    } else {
+        let inner = roots
+            .iter()
+            .map(|r| format!("\"{r}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("[{inner}]")
+    }
+}
+
+fn zone_list_from_value(v: &toml::Value) -> Vec<String> {
+    match v {
+        toml::Value::String(s) => {
+            let n = normalize_zone(s);
+            if n.is_empty() {
+                Vec::new()
+            } else {
+                vec![n]
+            }
+        }
+        toml::Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.as_str())
+            .map(normalize_zone)
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -224,6 +319,15 @@ impl Config {
                 cfg.steps = p.steps.into();
                 cfg.stack = stack.into();
             }
+            let (src_roots, steps_roots) = infer_zone_roots(root, "");
+            if !src_roots.is_empty() {
+                cfg.src = src_roots[0].clone();
+                cfg.src_roots = src_roots;
+            }
+            if !steps_roots.is_empty() {
+                cfg.steps = steps_roots[0].clone();
+                cfg.steps_roots = steps_roots;
+            }
             return Ok(cfg);
         }
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -248,11 +352,8 @@ impl Config {
         if let Some(r) = raw.runner.report {
             cfg.report = r;
         }
-        if let Some(s) = raw.zones.get("src") {
-            cfg.src = s.clone();
-        }
-        if let Some(s) = raw.zones.get("steps") {
-            cfg.steps = s.clone();
+        if let Some(z) = &raw.zones {
+            apply_zones_table(&mut cfg, z);
         }
         if let Some(n) = raw.project.get("name") {
             cfg.name = n.clone();
@@ -273,7 +374,52 @@ impl Config {
                 FORMATS.join(", ")
             ));
         }
+        if cfg.src_roots.is_empty() {
+            cfg.src_roots = vec![cfg.src.clone()];
+        }
+        if cfg.steps_roots.is_empty() {
+            cfg.steps_roots = vec![cfg.steps.clone()];
+        }
         Ok(cfg)
+    }
+
+    pub fn write_zones_for(&self, role: &str) -> Vec<String> {
+        if let Some(z) = self.role_write.get(role) {
+            if !z.is_empty() {
+                return z.clone();
+            }
+        }
+        crate::integrity::write_zones(role, &self.steps, &self.src)
+            .into_iter()
+            .flat_map(|z| expand_role_zone(self, role, &z, true))
+            .collect()
+    }
+
+    pub fn read_zones_for(&self, role: &str) -> Vec<String> {
+        if let Some(z) = self.role_read.get(role) {
+            if !z.is_empty() {
+                return z.clone();
+            }
+        }
+        crate::integrity::read_zones(role, &self.steps, &self.src)
+            .into_iter()
+            .flat_map(|z| expand_role_zone(self, role, &z, false))
+            .collect()
+    }
+
+    pub fn all_zone_roots(&self) -> Vec<String> {
+        let mut all: Vec<String> = crate::integrity::ALL_ZONES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        all.extend(self.src_roots.iter().cloned());
+        all.extend(self.steps_roots.iter().cloned());
+        for v in self.role_write.values().chain(self.role_read.values()) {
+            all.extend(v.iter().cloned());
+        }
+        all.sort();
+        all.dedup();
+        all
     }
 
     pub fn placeholders(&self, root: &Path) -> HashMap<String, String> {
@@ -315,6 +461,8 @@ pub fn write_config(root: &Path, stack: &str, name: &str) -> Result<Preset, Stri
     } else {
         name.to_string()
     };
+    let src_toml = zone_toml_value(vec![p.src.to_string()]);
+    let steps_toml = zone_toml_value(vec![p.steps.to_string()]);
     let body = format!(
         r#"# shalt workspace configuration
 [project]
@@ -322,8 +470,8 @@ name = "{name}"
 stack = "{stack}"
 
 [zones]
-steps = "{steps}"
-src = "{src}"
+steps = {steps}
+src = {src}
 
 [runner]
 command = "{command}"
@@ -335,8 +483,8 @@ timeout = 900
 editor = ""
 color = "auto"
 "#,
-        steps = p.steps,
-        src = p.src,
+        steps = steps_toml,
+        src = src_toml,
         command = p.command,
         format = p.format,
         report = p.report,
@@ -371,13 +519,249 @@ fn file_looks_like_shalt_stub(body: &str) -> bool {
         || t.contains("Application module. The implementer writes this zone")
 }
 
-/// True when `src/` already holds product code that Shalt did not stub.
+fn skip_walk_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | ".shalt" | "dist" | "build" | ".venv" | "venv"
+    )
+}
+
+fn walk_named_dirs(root: &Path, names: &[&str], max_depth: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if !meta.is_dir() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if skip_walk_dir(&name) {
+                continue;
+            }
+            if names.iter().any(|n| *n == name) {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    let s = rel.to_string_lossy().replace('\\', "/");
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                }
+            }
+            if depth + 1 < max_depth {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn hint_paths(hint: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in hint.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '"' || c == '\'')
+    {
+        let t = raw.trim().trim_matches(|c| c == '`' || c == '(' || c == ')');
+        if t.contains('/') && !t.starts_with("http") {
+            let n = normalize_zone(t);
+            if !n.is_empty() {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// Infer implementation and test roots from a monorepo layout and optional slice paths.
+pub fn infer_zone_roots(root: &Path, hint: &str) -> (Vec<String>, Vec<String>) {
+    let mut src = walk_named_dirs(root, &["src"], 5);
+    let mut steps = walk_named_dirs(root, &["tests", "steps", "test"], 5);
+    for p in hint_paths(hint) {
+        let candidate = root.join(&p);
+        if candidate.is_dir() {
+            if p.contains("/src") || p.ends_with("src") || p.contains("/shop/") {
+                src.push(p.clone());
+            }
+            if p.contains("test") || p.contains("steps") {
+                steps.push(p);
+            }
+        } else if let Some(parent) = Path::new(&p).parent() {
+            let parent = parent.to_string_lossy().replace('\\', "/");
+            if root.join(&parent).is_dir() {
+                if p.contains("test") {
+                    steps.push(parent);
+                } else {
+                    src.push(parent);
+                }
+            }
+        }
+    }
+    src.sort();
+    src.dedup();
+    steps.sort();
+    steps.dedup();
+    if src.is_empty() && root.join("src").is_dir() {
+        src.push("src".into());
+    }
+    (src, steps)
+}
+
+pub fn glob_match(pattern: &str, rel: &str) -> bool {
+    let pattern = normalize_zone(pattern);
+    let rel = rel.replace('\\', "/");
+    glob_match_inner(&pattern, &rel)
+}
+
+fn glob_match_inner(pattern: &str, rel: &str) -> bool {
+    if pattern == "**" || pattern == rel {
+        return true;
+    }
+    if !pattern.contains('*') {
+        return rel == pattern || rel.starts_with(&format!("{pattern}/"));
+    }
+    let p: Vec<&str> = pattern.split('/').collect();
+    let r: Vec<&str> = rel.split('/').collect();
+    glob_segs(&p, &r)
+}
+
+fn glob_segs(pat: &[&str], rel: &[&str]) -> bool {
+    if pat.is_empty() {
+        return rel.is_empty();
+    }
+    if pat[0] == "**" {
+        if glob_segs(&pat[1..], rel) {
+            return true;
+        }
+        return !rel.is_empty() && glob_segs(pat, &rel[1..]);
+    }
+    if rel.is_empty() {
+        return false;
+    }
+    if glob_seg(pat[0], rel[0]) {
+        return glob_segs(&pat[1..], &rel[1..]);
+    }
+    false
+}
+
+fn glob_seg(pat: &str, text: &str) -> bool {
+    if pat == "*" {
+        return true;
+    }
+    if !pat.contains('*') {
+        return pat == text;
+    }
+    let parts: Vec<&str> = pat.split('*').collect();
+    let mut rest = text;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !rest.starts_with(part) {
+                return false;
+            }
+            rest = &rest[part.len()..];
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else if let Some(idx) = rest.find(part) {
+            rest = &rest[idx + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn path_in_zone(rel: &str, zone: &str) -> bool {
+    glob_match(zone, &rel.replace('\\', "/"))
+}
+
+pub fn path_in_any_zone(rel: &str, zones: &[String]) -> bool {
+    zones.iter().any(|z| path_in_zone(rel, z))
+}
+
+fn expand_role_zone(cfg: &Config, role: &str, zone: &str, write: bool) -> Vec<String> {
+    if zone == cfg.src || zone == "src" {
+        if !cfg.src_roots.is_empty() {
+            return cfg.src_roots.clone();
+        }
+    }
+    if zone == cfg.steps || zone == "steps" || zone == "tests" {
+        if !cfg.steps_roots.is_empty() {
+            return cfg.steps_roots.clone();
+        }
+    }
+    let _ = (role, write);
+    vec![zone.to_string()]
+}
+
+fn apply_zones_table(cfg: &mut Config, zones: &toml::Value) {
+    let Some(table) = zones.as_table() else {
+        return;
+    };
+    if let Some(v) = table.get("src") {
+        let list = zone_list_from_value(v);
+        if !list.is_empty() {
+            cfg.src = list[0].clone();
+            cfg.src_roots = list;
+        }
+    }
+    if let Some(v) = table.get("steps") {
+        let list = zone_list_from_value(v);
+        if !list.is_empty() {
+            cfg.steps = list[0].clone();
+            cfg.steps_roots = list;
+        }
+    }
+    for role in [
+        "author",
+        "designer",
+        "stepwright",
+        "implementer",
+        "auditor",
+        "code_auditor",
+        "human",
+    ] {
+        let Some(v) = table.get(role) else {
+            continue;
+        };
+        if let Ok(raw) = v.clone().try_into::<RoleZoneRaw>() {
+            if let Some(w) = raw.write {
+                cfg.role_write.insert(role.into(), w.into_vec());
+            }
+            if let Some(r) = raw.read {
+                cfg.role_read.insert(role.into(), r.into_vec());
+            }
+        }
+    }
+}
+
+/// True when product roots already hold code that Shalt did not stub.
 pub fn existing_product(root: &Path) -> bool {
-    let src = root.join(&Config::load(root).unwrap_or_default().src);
+    let cfg = Config::load(root).unwrap_or_default();
+    let mut roots = cfg.src_roots.clone();
+    if roots.is_empty() {
+        roots.push(cfg.src.clone());
+    }
+    for rel in roots {
+        if product_dir_has_code(&root.join(&rel)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn product_dir_has_code(src: &Path) -> bool {
     if !src.is_dir() {
         return false;
     }
-    let mut stack = vec![src];
+    let mut stack = vec![src.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
@@ -417,16 +801,80 @@ pub fn src_unbuilt(root: &Path) -> bool {
     !existing_product(root)
 }
 
+fn nested_has_file(root: &Path, name: &str, max_depth: usize) -> bool {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if dir.join(name).is_file() {
+            return true;
+        }
+        if depth >= max_depth {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !skip_walk_dir(&n) {
+                    stack.push((p, depth + 1));
+                }
+            }
+        }
+    }
+    false
+}
+
+fn nested_src_has_ext(root: &Path, ext: &str) -> bool {
+    let (srcs, _) = infer_zone_roots(root, "");
+    for rel in srcs {
+        let dir = root.join(rel);
+        let mut stack = vec![dir];
+        while let Some(cur) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if !skip_walk_dir(&n) {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                if p.extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.eq_ignore_ascii_case(ext))
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn detect_stack(root: &Path) -> &'static str {
-    let js_src = src_has_ext(root, "js") || src_has_ext(root, "mjs") || src_has_ext(root, "cjs");
-    let rust_src = root.join("src/lib.rs").is_file() || root.join("src/main.rs").is_file();
-    if root.join("package.json").exists() && (js_src || !root.join("Cargo.toml").exists()) {
+    let js_src = src_has_ext(root, "js")
+        || src_has_ext(root, "mjs")
+        || src_has_ext(root, "cjs")
+        || nested_src_has_ext(root, "js")
+        || nested_src_has_ext(root, "mjs");
+    let rust_src = root.join("src/lib.rs").is_file()
+        || root.join("src/main.rs").is_file()
+        || nested_src_has_ext(root, "rs");
+    let has_pkg = root.join("package.json").exists() || nested_has_file(root, "package.json", 4);
+    let has_cargo = root.join("Cargo.toml").exists() || nested_has_file(root, "Cargo.toml", 4);
+    if has_pkg && (js_src || !has_cargo) {
         "javascript"
-    } else if root.join("Cargo.toml").exists() && (rust_src || !js_src) {
+    } else if has_cargo && (rust_src || !js_src) {
         "rust"
-    } else if root.join("package.json").exists() {
+    } else if has_pkg {
         "javascript"
-    } else if root.join("Cargo.toml").exists() {
+    } else if has_cargo {
         "rust"
     } else if root.join("go.mod").exists() {
         "go"
@@ -439,6 +887,72 @@ pub fn detect_stack(root: &Path) -> &'static str {
     }
 }
 
+const PLAY_BASE: &str = ".shalt/play-base.json";
+
+pub fn snapshot_product(root: &Path) -> Result<(), String> {
+    let cfg = Config::load(root).unwrap_or_default();
+    let mut files = HashMap::new();
+    for zone in cfg.src_roots.iter().chain(cfg.steps_roots.iter()) {
+        collect_zone_hashes(root, zone, &mut files);
+    }
+    let path = root.join(PLAY_BASE);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let raw = serde_json::to_string_pretty(&files).map_err(|e| e.to_string())?;
+    std::fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+fn collect_zone_hashes(root: &Path, zone: &str, files: &mut HashMap<String, String>) {
+    if zone.contains('*') {
+        for (p, is_link) in crate::integrity::iter_files(root) {
+            if is_link {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if path_in_zone(&rel, zone) {
+                files.insert(rel, crate::spec::file_hash(&p).unwrap_or_default());
+            }
+        }
+        return;
+    }
+    let dir = root.join(zone);
+    if dir.is_file() {
+        files.insert(
+            zone.to_string(),
+            crate::spec::file_hash(&dir).unwrap_or_default(),
+        );
+        return;
+    }
+    for (p, is_link) in crate::integrity::iter_files(&dir) {
+        if is_link {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        files.insert(rel, crate::spec::file_hash(&p).unwrap_or_default());
+    }
+}
+
+pub fn product_unchanged_since_play(root: &Path) -> Option<bool> {
+    let path = root.join(PLAY_BASE);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let before: HashMap<String, String> = serde_json::from_str(&raw).ok()?;
+    let cfg = Config::load(root).unwrap_or_default();
+    let mut after = HashMap::new();
+    for zone in cfg.src_roots.iter().chain(cfg.steps_roots.iter()) {
+        collect_zone_hashes(root, zone, &mut after);
+    }
+    Some(before == after)
+}
+
 /// Scaffold shalt files without clobbering an existing repo's source or config.
 pub fn ensure_workspace(root: &Path, stack: &str, name: &str) -> Result<Preset, String> {
     let had_config = root.join(CONFIG_NAME).exists();
@@ -447,12 +961,34 @@ pub fn ensure_workspace(root: &Path, stack: &str, name: &str) -> Result<Preset, 
     } else {
         write_config(root, stack, name)?
     };
-    let cfg = Config::load(root).unwrap_or_default();
+    let mut cfg = Config::load(root).unwrap_or_default();
+    let nested_layout = !root.join("src").is_dir()
+        || infer_zone_roots(root, "")
+            .0
+            .iter()
+            .any(|s| s.contains('/'));
+    if nested_layout || (had_config && !root.join(&cfg.src).exists()) {
+        let (src_roots, steps_roots) = infer_zone_roots(root, "");
+        if !src_roots.is_empty() {
+            cfg.src = src_roots[0].clone();
+            cfg.src_roots = src_roots;
+        }
+        if !steps_roots.is_empty() {
+            cfg.steps = steps_roots[0].clone();
+            cfg.steps_roots = steps_roots;
+        }
+        let _ = rewrite_zone_roots(root, &cfg);
+    }
     for d in ["spec", "contract", ".shalt"] {
         std::fs::create_dir_all(root.join(d)).map_err(|e| e.to_string())?;
     }
-    std::fs::create_dir_all(root.join(&cfg.steps)).map_err(|e| e.to_string())?;
-    if !root.join(&cfg.src).exists() {
+    for steps in &cfg.steps_roots {
+        if !steps.contains('*') {
+            std::fs::create_dir_all(root.join(steps)).map_err(|e| e.to_string())?;
+        }
+    }
+    let any_src = cfg.src_roots.iter().any(|s| root.join(s).exists());
+    if !any_src && !cfg.src.contains('*') {
         std::fs::create_dir_all(root.join(&cfg.src)).map_err(|e| e.to_string())?;
     }
     if stack == "python" {
@@ -460,11 +996,13 @@ pub fn ensure_workspace(root: &Path, stack: &str, name: &str) -> Result<Preset, 
         write_python_requirements(root, false)?;
         ignore_venv(root)?;
     }
-    if stack == "rust" {
-        write_rust_scaffold(root, name, false)?;
-    }
-    if stack == "javascript" {
-        write_js_scaffold(root, name, false)?;
+    if !existing_product(root) {
+        if stack == "rust" {
+            write_rust_scaffold(root, name, false)?;
+        }
+        if stack == "javascript" {
+            write_js_scaffold(root, name, false)?;
+        }
     }
     let gi = root.join(".shalt/.gitignore");
     if !gi.exists() {

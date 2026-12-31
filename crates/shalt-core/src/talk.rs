@@ -112,10 +112,11 @@ pub fn revise_spec(project_id: &str, message: &str) -> Result<SpecTalk, String> 
     } else {
         backend_name.as_str()
     };
+    let (_, _, cli_base) = crate::compose::play_cli_override();
     let mut backend = OpenAICompatBackend::from_preset(
         preset,
         if model.is_empty() { None } else { Some(model.as_str()) },
-        None,
+        cli_base.as_deref(),
     )?;
     let result = match run_role(&root, "author", &prompt, &mut backend, false) {
         Ok(res) => Ok(res),
