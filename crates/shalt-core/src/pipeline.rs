@@ -837,7 +837,7 @@ fn steps_target_rel(cfg: &Config, journey: &str) -> String {
     if cfg.stack == "javascript" {
         format!("{}/{journey}.steps.js", cfg.steps.trim_end_matches('/'))
     } else {
-        "tests/shalt.rs".into()
+        format!("{}/shalt.rs", cfg.steps.trim_end_matches('/'))
     }
 }
 
@@ -2289,6 +2289,9 @@ pub fn play_step(project_id: &str) -> Result<PlayOutcome, String> {
 /// continues if tickets remain.
 pub fn play_loop(project_id: &str, max_steps: usize) -> Result<Vec<PlayTick>, String> {
     exclusive_unpause(project_id)?;
+    if let Some(p) = Org::load().get(project_id) {
+        let _ = crate::config::snapshot_product(Path::new(&p.path));
+    }
     let mut ticks = Vec::new();
     for _ in 0..max_steps.max(1) {
         match play_step(project_id)? {

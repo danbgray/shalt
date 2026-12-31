@@ -346,9 +346,16 @@ pub fn scenario_is_bound(feature: &Feature, sc: &Scenario, defs: &[StepDef]) -> 
 pub fn load_step_defs(root: &Path) -> Vec<StepDef> {
     let cfg = Config::load(root).unwrap_or_default();
     let mut out = Vec::new();
-    for rel in list_step_files(root, &cfg.steps) {
-        let body = std::fs::read_to_string(root.join(&rel)).unwrap_or_default();
-        out.extend(parse_step_defs(&body));
+    let roots = if cfg.steps_roots.is_empty() {
+        vec![cfg.steps.clone()]
+    } else {
+        cfg.steps_roots.clone()
+    };
+    for steps in roots {
+        for rel in list_step_files(root, &steps) {
+            let body = std::fs::read_to_string(root.join(&rel)).unwrap_or_default();
+            out.extend(parse_step_defs(&body));
+        }
     }
     out
 }
@@ -537,7 +544,7 @@ pub fn fill_target_steps_rel(root: &Path) -> Option<String> {
             t.journey
         ))
     } else {
-        Some("tests/shalt.rs".into())
+        Some(format!("{}/shalt.rs", cfg.steps.trim_end_matches('/')))
     }
 }
 
