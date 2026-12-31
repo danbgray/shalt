@@ -2299,7 +2299,37 @@ pub fn play_loop(project_id: &str, max_steps: usize) -> Result<Vec<PlayTick>, St
                 println!("PLAY idle");
                 return play_loop_finish(project_id, ticks);
             }
-            PlayOutcome::Tick(t) => ticks.push(t),
+            PlayOutcome::Tick(t) => {
+                let stop = JobQueue::load().get(&t.job_id).cloned().and_then(|j| {
+                    if j.status != JobStatus::Failed {
+                        return None;
+                    }
+                    let q = JobQueue::load();
+                    let n = q
+                        .jobs
+                        .iter()
+                        .rev()
+                        .filter(|x| x.project_id == j.project_id && x.kind == j.kind)
+                        .filter(|x| x.status == JobStatus::Failed)
+                        .take(3)
+                        .filter(|x| x.error == j.error)
+                        .count();
+                    if n >= 3 {
+                        Some(format!(
+                            "stopped after 3 identical {} failures: {}",
+                            kind_phase(j.kind),
+                            j.error
+                        ))
+                    } else {
+                        None
+                    }
+                });
+                ticks.push(t);
+                if let Some(why) = stop {
+                    println!("PLAY {why}");
+                    return Err(why);
+                }
+            }
         }
     }
     println!("PLAY done steps={}", ticks.len());

@@ -612,7 +612,8 @@ pub fn is_steps_fill_path(path: &str) -> bool {
     if name == "world.js" || !name.ends_with(".steps.js") {
         return false;
     }
-    p == name || (p.starts_with("steps/") && !p[6..].contains('/'))
+    // Nested monorepo roots such as rivlet/tests/workday.steps.js are fill files too.
+    true
 }
 
 pub fn bound_count(features: &[Feature], defs: &[StepDef], focus_journey: &str) -> usize {

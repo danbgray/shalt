@@ -49,6 +49,9 @@ struct Cli {
     model: Option<String>,
     #[arg(long)]
     base_url: Option<String>,
+    /// Model HTTP timeout in seconds. Local and non-api.openai.com URLs default higher than 180.
+    #[arg(long, global = true)]
+    timeout: Option<u64>,
     /// Accept every generated scenario (skip y/n). Also required for `shalt approve`.
     #[arg(long, short = 'y', global = true)]
     yes: bool,
@@ -624,6 +627,9 @@ fn apply_cli_model_env(cli: &Cli) {
     if let Some(u) = cli.base_url.as_deref().filter(|s| !s.is_empty()) {
         std::env::set_var("SHALT_PLAY_BASE_URL", u);
     }
+    if let Some(t) = cli.timeout.filter(|n| *n > 0) {
+        std::env::set_var("SHALT_TIMEOUT", t.to_string());
+    }
 }
 
 fn run(cli: Cli) -> Result<i32, i32> {
@@ -751,6 +757,12 @@ fn run(cli: Cli) -> Result<i32, i32> {
                     }
                     print_tokens(&res);
                     shalt_core::talk::seed_plan(&root, request);
+                    if !shalt_core::spec::spec_is_playable(&root) {
+                        let body = shalt_core::spec::skeleton_feature(request);
+                        let _ = std::fs::create_dir_all(root.join("spec"));
+                        let _ = std::fs::write(root.join("spec/feature.feature"), body);
+                        println!("repaired spec with a Scenario skeleton from the request");
+                    }
                     let _ = sync(&root);
                     println!("\nReview spec/ then run: shalt approve");
                     Ok(0)
@@ -776,6 +788,14 @@ fn run(cli: Cli) -> Result<i32, i32> {
                 eprintln!("{}", e.message());
                 4
             })?;
+            if cli.yes {
+                if let Ok(pref) = Org::ensure_registered(&root) {
+                    let mut org = Org::load();
+                    org.set_yolo(&pref.id, true);
+                    let _ = org.save();
+                    println!("headless: approve --yes enables non-interactive Play (yolo)");
+                }
+            }
             if features.is_empty() {
                 eprintln!("no feature files in spec/");
                 return Ok(1);
@@ -800,14 +820,6 @@ fn run(cli: Cli) -> Result<i32, i32> {
             });
             led.save(&ledger_path(&root)).ok();
             println!("approved by {by}; {} new scenario id(s) stamped into the spec.", minted.len());
-            if cli.yes {
-                if let Ok(pref) = Org::ensure_registered(&root) {
-                    let mut org = Org::load();
-                    org.set_yolo(&pref.id, true);
-                    let _ = org.save();
-                    println!("headless: approve --yes enables non-interactive Play (yolo)");
-                }
-            }
             Ok(0)
         }
         Cmd::Steps => {
@@ -1077,19 +1089,11 @@ fn run(cli: Cli) -> Result<i32, i32> {
                 cli.backend.as_str()
             };
             match shalt_core::onboard_project(&path, prompt, backend, cli.model.as_deref().unwrap_or("")) {
-                Ok((p, job)) => {
+                Ok((p, _job)) => {
                     println!("onboarded {} as {}", p.path, p.id);
-                    println!("job {}", job.id);
-                    match shalt_core::execute_author(&job.id) {
-                        Ok(s) => {
-                            println!("{s}");
-                            Ok(0)
-                        }
-                        Err(e) => {
-                            eprintln!("{e}");
-                            Ok(1)
-                        }
-                    }
+                    println!("wrapped existing repo. Add a feature with: shalt author \"Add ...\"");
+                    println!("then: shalt approve --yes && shalt play");
+                    Ok(0)
                 }
                 Err(e) => {
                     eprintln!("{e}");

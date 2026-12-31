@@ -371,6 +371,58 @@ pub fn looks_like_gherkin(text: &str) -> bool {
     })
 }
 
+/// Insert a default `#observe:` after every Then that lacks one.
+pub fn ensure_observe(content: &str) -> String {
+    let mut out = String::new();
+    let lines: Vec<&str> = content.lines().collect();
+    for (i, raw) in lines.iter().enumerate() {
+        out.push_str(raw);
+        out.push('\n');
+        let t = raw.trim();
+        let then = t.starts_with("Then ") || t.starts_with("Then\t");
+        if !then {
+            continue;
+        }
+        let next = lines.get(i + 1).map(|s| s.trim()).unwrap_or("");
+        if next.starts_with("#observe:") {
+            continue;
+        }
+        let then_text = t.trim_start_matches("Then ").trim();
+        out.push_str(&format!("    #observe: {then_text}\n"));
+    }
+    out
+}
+
+/// Deterministic Feature the author (or repair) can fill. Always valid Gherkin.
+pub fn skeleton_feature(request: &str) -> String {
+    let title = request
+        .lines()
+        .next()
+        .unwrap_or("Requested behaviour")
+        .trim()
+        .trim_start_matches("Add ")
+        .trim_start_matches("add ");
+    let title = if title.is_empty() {
+        "Requested behaviour"
+    } else {
+        title
+    };
+    let epic = crate::narrative::slug(title, "feature");
+    let epic = epic.split('-').next().unwrap_or("feature");
+    format!(
+        "@epic:{epic}\nFeature: {title}\n  Scenario: {title}\n    Given the existing system is ready\n    When the user requests \"{title}\"\n    Then the system provides \"{title}\"\n    #observe: {title} is visible on the product surface\n"
+    )
+}
+
+/// Turn a dump into valid Gherkin when the model missed Scenario lines.
+pub fn repair_author_spec(content: &str, request: &str) -> String {
+    let with_obs = ensure_observe(content);
+    if spec_write_error("spec/repair.feature", &with_obs).is_none() {
+        return with_obs;
+    }
+    skeleton_feature(request)
+}
+
 /// Author writes must be a parseable Feature with Scenario + When + Then.
 /// Markdown headings and bullet lists are refused.
 pub fn spec_write_error(path: &str, content: &str) -> Option<String> {
@@ -471,6 +523,18 @@ mod spec_write_tests {
         let bad = "@epic:recipes\nFeature: Recipes\n  Scenario: Publish a link\n    Given I am signed in as \"maya@example.com\"\n    When I publish \"Weeknight Tomato Pasta\"\n    Then the recipe is public\n";
         let err = spec_write_error("spec/recipes.feature", bad).expect("refused");
         assert!(err.contains("#observe:"), "{err}");
+    }
+
+    #[test]
+    fn repair_adds_observe_and_skeleton_has_scenario() {
+        let raw = "@epic:recipes\nFeature: Recipes\n  Scenario: Publish a link\n    Given I am signed in as \"maya@example.com\"\n    When I publish \"Weeknight Tomato Pasta\"\n    Then the recipe is public\n";
+        let fixed = super::repair_author_spec(raw, "publish a recipe");
+        assert!(fixed.contains("#observe:"), "{fixed}");
+        assert_eq!(spec_write_error("spec/recipes.feature", &fixed), None);
+        let sk = super::skeleton_feature("Add workday traffic counts");
+        assert!(sk.contains("Scenario:"), "{sk}");
+        assert!(sk.contains("#observe:"), "{sk}");
+        assert_eq!(spec_write_error("spec/feature.feature", &sk), None);
     }
 }
 

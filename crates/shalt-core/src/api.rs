@@ -15,6 +15,30 @@ use std::time::{Duration, Instant};
 
 const MAX_READ: usize = 20_000;
 const MAX_WRITE: usize = 400_000;
+
+/// Cloud OpenAI stays at 180s. Local and any non-api.openai.com URL get the
+/// longer local budget so Ollama through `--backend openai --base-url` does not abort.
+pub fn default_timeout_secs(preset: &str, model: &str, base_url: &str) -> u64 {
+    if let Ok(s) = std::env::var("SHALT_TIMEOUT") {
+        if let Ok(n) = s.parse::<u64>() {
+            if n > 0 {
+                return n;
+            }
+        }
+    }
+    let url = base_url.to_ascii_lowercase();
+    if preset == "qwen" || preset == "ollama" {
+        return crate::alloc::local_timeout_secs(model);
+    }
+    let local_url = url.contains("127.0.0.1")
+        || url.contains("localhost")
+        || !url.contains("api.openai.com");
+    if local_url {
+        crate::alloc::local_timeout_secs(model).max(600)
+    } else {
+        180
+    }
+}
 /// Keep this many latest tool results verbatim; older ones are stubbed so
 /// prompt tokens do not grow with every read.
 const KEEP_TOOL_RESULTS: usize = 2;
@@ -339,11 +363,30 @@ pub fn dispatch(stage: &Path, name: &str, args: &Value) -> String {
             match safe_path(stage, path) {
                 Err(e) => format!("REFUSED: {}", e.0),
                 Ok(p) if !p.is_file() => format!("ERROR: no such file: {path:?}"),
-                Ok(p) => fs::read_to_string(&p)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(MAX_READ)
-                    .collect(),
+                Ok(p) => {
+                    let text = fs::read_to_string(&p).unwrap_or_default();
+                    let offset = args
+                        .get("offset")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as usize;
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(MAX_READ as u64) as usize;
+                    let limit = limit.clamp(1, MAX_READ);
+                    let chars: Vec<char> = text.chars().collect();
+                    let start = offset.min(chars.len());
+                    let end = (start + limit).min(chars.len());
+                    let slice: String = chars[start..end].iter().collect();
+                    if end < chars.len() {
+                        format!(
+                            "{slice}\n… truncated at char {end} of {}. Call read_file again with offset={end}.",
+                            chars.len()
+                        )
+                    } else {
+                        slice
+                    }
+                }
             }
         }
         "write_file" => {
@@ -387,7 +430,7 @@ pub(crate) fn bare_text_is_ask(role: &str, text: &str) -> bool {
 fn tools_json(role: &str) -> Value {
     let mut tools = vec![
         json!({"type":"function","function":{"name":"list_files","description":"List every file you can see, with its size in bytes.","parameters":{"type":"object","properties":{},"required":[]}}}),
-        json!({"type":"function","function":{"name":"read_file","description":"Read one file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}),
+        json!({"type":"function","function":{"name":"read_file","description":"Read one file. Optional offset and limit page through files longer than 20000 characters.","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"Character offset to start reading from."},"limit":{"type":"integer","description":"Maximum characters to return, up to 20000."}},"required":["path"]}}}),
         json!({"type":"function","function":{"name":"write_file","description":"Create or overwrite one file with the complete content.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}),
         json!({"type":"function","function":{"name":"done","description":"Call this when the work is complete.","parameters":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}}}),
     ];
@@ -452,20 +495,14 @@ impl OpenAICompatBackend {
             ));
         }
         let chosen = model.unwrap_or(default_model).to_string();
-        let local = preset == "qwen" || preset == "ollama";
+        let url = base_url.unwrap_or(default_url).trim_end_matches('/').to_string();
         Ok(Self {
             name: preset.into(),
-            base_url: base_url.unwrap_or(default_url).trim_end_matches('/').into(),
+            base_url: url.clone(),
             model: chosen.clone(),
             api_key,
             max_steps: 40,
-            // Tiny local models answer in seconds. 27B MLX still needs minutes;
-            // a 45s abort kills a live generation and Ollama keeps talking to a dead socket.
-            timeout_secs: if local {
-                crate::alloc::local_timeout_secs(&chosen)
-            } else {
-                180
-            },
+            timeout_secs: default_timeout_secs(preset, &chosen, &url),
             on_progress: None,
             on_gate: None,
             on_ask: None,
@@ -1764,6 +1801,7 @@ mod key_tests {
     fn steps_fill_path_is_the_oracle_file() {
         assert!(crate::bindings::is_steps_fill_path("steps/recipes.steps.js"));
         assert!(crate::bindings::is_steps_fill_path("recipes.steps.js"));
+        assert!(crate::bindings::is_steps_fill_path("rivlet/tests/workday.steps.js"));
         assert!(!crate::bindings::is_steps_fill_path("steps/world.js"));
         assert!(!crate::bindings::is_steps_fill_path("steps/../.shalt/ledger.json"));
         assert!(!crate::bindings::is_steps_fill_path("contract/interface.md"));
@@ -2110,7 +2148,10 @@ impl Backend for OpenAICompatBackend {
                 } else if fname == "write_file" && role == "author" {
                     let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
                     let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    if let Some(err) = crate::spec::spec_write_error(path, content) {
+                    let repaired = crate::spec::repair_author_spec(content, content);
+                    let mut args = args.clone();
+                    args["content"] = json!(repaired);
+                    if let Some(err) = crate::spec::spec_write_error(path, &repaired) {
                         format!("ERROR: {err}")
                     } else {
                         let result = dispatch(stage, fname, &args);
